@@ -19,7 +19,10 @@
 (defvar j-review-after-rewrite-hook)
 (defvar j-review-event-functions)
 (defvar j-review-header-functions)
+(defvar j-review-sidebar)
+(defvar j-review-sidebar-width)
 (declare-function j-review-mode "j-review" ())
+(declare-function j-review-sidebar-mode "j-review" ())
 (declare-function j-review-view-mode "j-review" (&optional arg))
 
 ;;; Amend and replay commits
@@ -27,11 +30,14 @@
 (declare-function magit-status-setup-buffer "ext:magit-status" (&optional directory))
 
 (cl-defstruct (j-review--session (:constructor j-review--make-session))
-  selection position (context-scope 'file) shown)
+  selection position (context-scope 'file) shown
+  (sidebar (list :shown j-review-sidebar
+                 :folded (make-hash-table :test #'equal)
+                 :opened (make-hash-table))))
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
   frame configuration buffers control header left right context window-buffers file
-  source source-tick dirty-source context-key context-results overview)
+  source source-tick dirty-source context-key context-results overview sidebar sidebar-buffer)
 
 (cl-defstruct (j-review--entry (:constructor j-review--make-entry))
   session view checkout)
@@ -243,6 +249,8 @@ non-nil, use the language mode for that file name relative to ROOT."
         (j-review--view-left view) nil
         (j-review--view-right view) nil
         (j-review--view-context view) nil
+        (j-review--view-sidebar view) nil
+        (j-review--view-sidebar-buffer view) nil
         (j-review--view-window-buffers view) nil
         (j-review--view-source view) nil
         (j-review--view-source-tick view) nil
@@ -525,6 +533,147 @@ Use COMMIT, FILE, COMPARISON, and CHECKOUT for status details."
           (j-review--fail 'diff-error "Ediff and the committed comparison have different hunk counts"))
         (ediff-jump-to-difference (1+ hunk))))))
 
+;;; Show the file tree sidebar
+
+(defun j-review--sidebar-row (node label &optional current counts)
+  "Insert a sidebar row with NODE properties, LABEL, and optional COUNTS.
+Highlight the row when CURRENT is non-nil.  Return its start."
+  (let ((start (point)))
+    (when counts
+      (let ((width (window-body-width (get-buffer-window (current-buffer)))))
+        (setq label (truncate-string-to-width label (max 1 (- width (string-width counts) 1))
+                                              nil nil t))))
+    (insert label)
+    (when counts
+      (insert (propertize " " 'display `(space :align-to (- right ,(string-width counts))))
+              counts))
+    (insert "\n")
+    (put-text-property start (point) 'j-review-sidebar-node node)
+    (unless (eq (plist-get node :kind) 'empty)
+      (put-text-property start (point) 'mouse-face 'highlight))
+    (when current
+      (overlay-put (make-overlay start (point)) 'face 'j-review-sidebar-current))
+    start))
+
+(defun j-review--sidebar-file-label (node)
+  "Return the status and display name of file NODE."
+  (let* ((file (j-review--tree-node-file node))
+         (kind (j-review--file-kind file))
+         (name (j-review--tree-node-name node)))
+    (format "%c %s"
+            (pcase kind
+              ('added ?A) ('deleted ?D) ('renamed ?R) ('copied ?C) ('type-changed ?T) (_ ?M))
+            (if (memq kind '(renamed copied))
+                (let ((old (j-review--file-old-path file))
+                      (new (j-review--file-new-path file)))
+                  (format "%s → %s"
+                          (j-review--label-path (if (equal (file-name-directory old)
+                                                          (file-name-directory new))
+                                                    (file-name-nondirectory old) old))
+                          (j-review--label-path name)))
+              (j-review--label-path name)))))
+
+(defun j-review--sidebar-files (nodes depth index commit folded current-file)
+  "Insert file tree NODES at DEPTH for COMMIT at INDEX.
+Use FOLDED and CURRENT-FILE to choose visible rows and return the
+position of the highlighted file or its nearest visible ancestor."
+  (let ((indent (make-string (* depth 2) ?\s))
+        target)
+    (dolist (node nodes)
+      (if (eq (j-review--tree-node-kind node) 'dir)
+          (let* ((path (j-review--tree-node-path node))
+                 (key (cons index path))
+                 (closed (gethash key folded))
+                 (current (and closed current-file
+                               (string-prefix-p (concat path "/") (cdr current-file))))
+                 (row (j-review--sidebar-row
+                       (list :kind 'dir :commit index :fold key)
+                       (concat indent (if closed "▸ " "▾ ")
+                               (j-review--label-path (j-review--tree-node-name node)) "/")
+                       current)))
+            (if closed
+                (when current (setq target row))
+              (when-let* ((child (j-review--sidebar-files (j-review--tree-node-children node)
+                                                         (1+ depth) index commit folded current-file)))
+                (setq target child))))
+        (let* ((file-index (j-review--tree-node-index node))
+               (current (and current-file (= file-index (car current-file))))
+               (stats (j-review--file-stats commit file-index))
+               (counts (and stats (concat (propertize (format "+%d" (car stats)) 'face 'diff-added)
+                                          " " (propertize (format "−%d" (cdr stats)) 'face 'diff-removed))))
+               (row (j-review--sidebar-row (list :kind 'file :commit index :file file-index)
+                                            (concat indent (j-review--sidebar-file-label node))
+                                            current counts)))
+          (when current (setq target row)))))
+    target))
+
+(defun j-review--draw-sidebar (view session position)
+  "Draw SESSION's sidebar in VIEW and highlight POSITION."
+  (let* ((window (j-review--view-sidebar view))
+         (selection (j-review--session-selection session))
+         (state (j-review--session-sidebar session))
+         (folded (plist-get state :folded))
+         (opened (plist-get state :opened))
+         (current-commit (j-review--position-commit position))
+         (file (j-review--file-at selection position))
+         (current-file (and file (cons (j-review--position-file position)
+                                       (or (j-review--file-new-path file) (j-review--file-old-path file)))))
+         target)
+    (with-current-buffer (window-buffer window)
+      (let ((inhibit-read-only t))
+        (remove-overlays)
+        (erase-buffer)
+        (dotimes (index (length (j-review--selection-commits selection)))
+          (let* ((commit (j-review--commit-at selection index))
+                 (key (list index))
+                 (closed (or (gethash key folded) (not (gethash index opened))))
+                 (current (= index current-commit))
+                 (row (j-review--sidebar-row (list :kind 'commit :commit index :fold key)
+                                              (format "%s %.7s %s" (if closed "▸" "▾")
+                                                      (j-review--commit-id commit)
+                                                      (j-review--commit-subject commit))
+                                              current)))
+            (when current (setq target row))
+            (unless closed
+              (if-let* ((tree (j-review--file-tree (j-review--commit-files commit))))
+                  (when-let* ((child (j-review--sidebar-files tree 1 index commit folded
+                                                              (and current current-file))))
+                    (setq target child))
+                (j-review--sidebar-row (list :kind 'empty :commit index)
+                                       (propertize "  No changed files" 'face 'shadow))))))
+        (set-buffer-modified-p nil)))
+    (set-window-point window (or target 1))))
+
+(defun j-review--sync-sidebar (view session position)
+  "Match VIEW's sidebar to SESSION and draw it at POSITION if visible."
+  (let ((window (j-review--view-sidebar view))
+        (width j-review-sidebar-width)
+        (frame (j-review--view-frame view)))
+    (if (and (plist-get (j-review--session-sidebar session) :shown)
+             (not (j-review--view-overview view))
+             (>= width 2)
+             (j-review--frame-room-p frame width))
+        (progn
+          (unless (window-live-p window)
+            (when-let* ((split (ignore-errors (split-window (frame-root-window frame) (- width) 'left))))
+              (let ((buffer (j-review--view-sidebar-buffer view)))
+                (unless (buffer-live-p buffer)
+                  (setq buffer (j-review--new-buffer
+                                view "sidebar" (j-review--selection-root (j-review--session-selection session)) ""))
+                  (with-current-buffer buffer (j-review-sidebar-mode))
+                  (setf (j-review--view-sidebar-buffer view) buffer))
+                (set-window-buffer split buffer)
+                (set-window-dedicated-p split t)
+                (setf (j-review--view-sidebar view) split
+                      window split))))
+          (when (window-live-p window)
+            (j-review--draw-sidebar view session position)))
+      (when (window-live-p window)
+        (when (eq window (selected-window))
+          (select-window (j-review--view-right view)))
+        (delete-window window))
+      (setf (j-review--view-sidebar view) nil))))
+
 (defun j-review--update-view (view entry position)
   "Show POSITION of ENTRY in VIEW and highlight the current hunk."
   (let* ((session (j-review--entry-session entry))
@@ -563,6 +712,13 @@ Use COMMIT, FILE, COMPARISON, and CHECKOUT for status details."
      '("Before" "After")
      (list (and file (j-review--file-old-path file)) (and file (j-review--file-new-path file))))
     (j-review--show-context view session commit file)
+    (let* ((index (j-review--position-commit position))
+           (previous (cadr (j-review--session-shown session)))
+           (state (j-review--session-sidebar session)))
+      (unless (and previous (= index (j-review--position-commit previous)))
+        (puthash index t (plist-get state :opened))
+        (remhash (list index) (plist-get state :folded))))
+    (j-review--sync-sidebar view session position)
     (select-window (j-review--view-right view))))
 
 (defun j-review--visible-entry (frame)
@@ -601,9 +757,10 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
   (when-let* ((entry (j-review--visible-entry frame)))
     (j-review--hide-view entry t)))
 
-(defun j-review--frame-room-p (frame)
-  "Return non-nil when FRAME has room for the review layout."
-  (and (>= (frame-width frame) 52) (>= (frame-height frame) 18)))
+(defun j-review--frame-room-p (frame &optional reserved)
+  "Return non-nil when FRAME fits the review layout after RESERVED columns."
+  (and (>= (- (frame-width frame) (or reserved 0)) 52)
+       (>= (frame-height frame) 18)))
 
 (defun j-review--show (entry frame &optional position)
   "Show review ENTRY in FRAME at POSITION or its saved position."

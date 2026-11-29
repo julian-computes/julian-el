@@ -44,6 +44,18 @@ When nil, j-review uses the first of HEAD's upstream, `origin/HEAD',
   "Maximum number of commits that `j-review' offers to review."
   :type 'natnum)
 
+(defcustom j-review-sidebar t
+  "Whether new reviews show the file tree sidebar when it fits."
+  :type 'boolean)
+
+(defcustom j-review-sidebar-width 30
+  "Width of the file tree sidebar in columns."
+  :type 'natnum)
+
+(defface j-review-sidebar-current
+  '((t :inherit highlight))
+  "Face for the current commit and file in the sidebar.")
+
 ;;; Show the review
 
 (defvar-keymap j-review-command-map
@@ -101,6 +113,12 @@ They take effect when `repeat-mode' is on."
 (define-derived-mode j-review-mode special-mode "j-review"
   "Major mode for read-only buffers owned by j-review.
 Use the review prefix to move, change context, hide, or end the review.")
+
+(define-derived-mode j-review-sidebar-mode j-review-mode "j-review sidebar"
+  "Major mode for the review's file tree sidebar."
+  (setq-local truncate-lines t)
+  (setq-local mode-line-format nil)
+  (setq-local window-size-fixed 'width))
 
 (define-minor-mode j-review-view-mode
   "Provide the review keys in a historical buffer with a language mode."
