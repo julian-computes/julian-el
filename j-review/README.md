@@ -167,7 +167,7 @@ Set a branch description from a shell with `git config branch.NAME.description "
 
 The output starts with the change story, if there is one, with its first line as a level-one heading. Each commit follows in review order under a level-two heading of its abbreviated ID and subject, then its body and any note summary. Each file note follows under a level-three heading of its path. An invalid or empty selection signals `j-review-error`.
 
-In a review, `M-x j-review-copy-context` (`C-c r y`) copies the review's export to the kill ring. From a shell, `.claude/skills/j-review/scripts/export-context.sh REPOSITORY SELECTION` prints it using batch Emacs, without a running server.
+In a review, `M-x j-review-copy-context` (`C-c r y`) copies the review's export to the kill ring. From a shell, `.agents/skills/j-review/scripts/export-context.sh REPOSITORY SELECTION` prints it using batch Emacs, without a running server.
 
 All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, `:commit-ids`, and `:start-branch`. `:start-branch` is the short name of the branch checked out when the review started, or nil for a detached HEAD. `:selection-kind` is `commit`, `range`, `branch`, or `since`. A `since` review starts at a chosen commit and continues through HEAD, including the chosen commit. Its labels are the start revision and `HEAD`, and its base IDs are the parents of the start commit, or none for a root commit. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 

@@ -174,7 +174,7 @@ git config --add notes.rewriteRef refs/notes/j-review-change
 Use the bundled script. It checks for a server, loads j-review, and turns on `j-review-notes-mode`, the built-in provider that shows notes and stories. Then it opens a historical review in a visible frame:
 
 ```sh
-.claude/skills/j-review/scripts/open-review.sh -l <path-to>/j-review.el <repository> <BASE..TIP or commit>
+.agents/skills/j-review/scripts/open-review.sh -l <path-to>/j-review.el <repository> <BASE..TIP or commit>
 ```
 
 - `-l` loads that copy of `j-review.el` into the server, with the other j-review files beside it. In the julian-el repository, pass `j-review/j-review.el`. Then the review runs the code in the checkout, including any changes you just made to j-review itself. Elsewhere, omit `-l` if the user's Emacs already provides j-review. If you don't know, ask where the package lives.
@@ -198,7 +198,7 @@ If you change notes or the story while the review is open, the user can run `M-x
 To turn a review into a merge request description, or to give its context to another tool, export it:
 
 ```sh
-.claude/skills/j-review/scripts/export-context.sh <repository> <BASE..TIP or commit>
+.agents/skills/j-review/scripts/export-context.sh <repository> <BASE..TIP or commit>
 ```
 
 It prints the story under a level-one heading. Each commit follows under a level-two heading of its ID and subject, then its body and file notes. It uses batch Emacs, so it needs no running server. Pass `-l <path-to>/j-review.el` outside the julian-el repository.
