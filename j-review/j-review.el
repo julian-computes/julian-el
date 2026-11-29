@@ -122,6 +122,8 @@ Use the review prefix to move, change context, hide, or end the review.")
   "<return>" #'j-review-sidebar-select
   "TAB" #'j-review-sidebar-fold
   "<tab>" #'j-review-sidebar-fold
+  "<down-mouse-1>" #'ignore
+  "<drag-mouse-1>" #'ignore
   "<mouse-1>" #'j-review-sidebar-click
   "n" #'j-review-sidebar-next-row
   "p" #'j-review-sidebar-previous-row)
