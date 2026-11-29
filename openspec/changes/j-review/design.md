@@ -12,7 +12,7 @@ Keep the review position independent of the active buffer and window configurati
 
 ### Code sections and state
 
-Keep production code in one file, `j-review.el`. Group the functions by the work they do.
+Keep production code in one file, `j-review/j-review.el`. Keep the package README and tests in the same package directory. Group the functions by the work they do.
 
 | Section | Responsibility |
 | --- | --- |
@@ -41,6 +41,8 @@ Each textual file contributes ordered hunks. A changed file with no displayable 
 
 Save the owning frame's current window configuration when showing the review. Display a header above the comparison, left and right panes side by side, and a bottom context window. Show the short commit ID, subject, commit index and total, old and new paths where relevant, and hunk index or status. Mark detached checkout, historical mode, dirty source, and rewrite pause in the layout. When the frame is too small to fit, report the layout constraint and keep the session resumable.
 
+Use `ediff-buffers` with the plain single-frame layout and a horizontal split. The review uses the bottom Ediff control buffer for context text and drives the selection through `ediff-jump-to-difference`. Scope the comparison options and cleanup to each review's control buffer. The stock Emacs 31.1 development build prototype verified side-by-side windows, whitespace-sensitive hunks with surrounding Ediff configured to ignore whitespace, and preservation of a modified visiting buffer after teardown.
+
 Use read-only, non-visiting buffers for historical blobs. Show an explicit missing side for additions or deletions. Use the old path with the parent and the new path with the current commit for renames. For binary, metadata-only, or unsupported text representations, show file status and relevant metadata without trying to open binary payloads as text. Treat symlinks and submodule entries as historical metadata where visiting the path would follow a link or enter a different repository.
 
 In synchronized mode, use the normal visiting buffer for an applicable regular file after verifying the checkout and buffer freshness. Keep commit-based navigation anchored to the committed diff even when the live right buffer has edits. Show the dirty state and avoid presenting the editable comparison as the committed revision. Refresh or map visual positions without silently shifting the review cursor to a new uncommitted change. Keep live buffers open on hide or end and dispose of review-owned historical and context buffers when finished.
@@ -49,7 +51,7 @@ Hide restores the window configuration from the last show operation and keeps th
 
 ### Commands and keybindings
 
-The package and command prefix is `j-review`, with `j-review.el` as the main library. All interactive commands are callable via `M-x` in stock Emacs. The configurable review-local prefix is proposed as `C-c r`. An optional Doom adapter can expose an entry menu at `SPC g R` where available. The entry menu should include all start commands and Resume.
+The package and command prefix is `j-review`. All interactive commands are callable via `M-x` in stock Emacs. The review-local prefix defaults to `C-c r` and can be customized. The `j-review` entry menu includes all start commands and Resume. The package README shows an opt-in Doom binding at `SPC g j`, verified free in the local configuration where `SPC g R` runs `vc-revert`.
 
 | Command suffix | Key after review prefix | Purpose |
 | --- | --- | --- |
@@ -68,6 +70,8 @@ Provide a customization option for synchronization, initially enabled, and a per
 ### External launch
 
 `j-review-open` is a public, noninteractive Lisp entry point callable through `emacsclient --eval` on a running Emacs server. Accept an explicit repository and revision selection plus optional checkout synchronization and frame settings. Share the selection, preflight, and rendering path with the interactive commands. Open in the selected live frame and report success or a specific blocker to the caller. Dirty-checkout preflight returns a blocker without opening a minibuffer prompt. The caller can request a historical view explicitly. Document how to select the server and pass repository paths and refs as data.
+
+The entry point takes `:repository` and exactly one of `:commit`, `:range`, or `:branch` with `:base`. Optional `:frame` chooses a live Emacs frame. Optional `:checkout` accepts `historical` or `synchronized`. The historical viewer milestone defaults to `historical` and reports synchronized requests as unavailable. The full v1 default is synchronization. Return a property list with `:status opened` or `:status resumed`, the canonical `:repository`, and `:commit-count`, or with `:status blocked`, a symbolic `:reason`, and a `:message`.
 
 The v1 external workflow ends when the review opens and the caller receives the result. The user navigates, edits, amends, and ends the session through the Emacs commands. A stable external interface for navigation or session queries can be added later. Context provider registration and the rewrite hook remain public extension points.
 
@@ -131,6 +135,6 @@ Use isolated fixtures and local Git configuration so tests never modify the deve
 
 ## Open Questions
 
-- **Ediff setup.** Determine which supported buffer setup and window hooks provide stable window ownership and whitespace-sensitive comparison. Prove that changing files, hiding, or ending the review preserves the live visiting buffer and ordinary Ediff behavior. Decide how to map committed hunk anchors onto a dirty visiting buffer when lines shift.
+- **Ediff and live edits.** Decide how to map committed hunk anchors onto a dirty visiting buffer when lines shift.
 - **Magit continuation and mapping.** Test how Magit signals continue and abort for the chosen rebase invocation. Compare Git's rewrite records with explicit replay bookkeeping. Prove that the mechanism captures every expected pair, distinguishes success from abort or skip, and coexists with repository hooks.
-- **Compatibility and defaults.** Establish minimum GNU Emacs, Git, and Magit versions from the integration prototypes. Check the proposed key bindings in stock Emacs and optional Doom/Evil configurations. Finalize API argument and result shapes and choose concrete recovery-ref naming and cleanup instructions before documenting the public release.
+- **Compatibility and recovery defaults.** The historical viewer requires GNU Emacs 31.1, based on the tested development build. Establish minimum Git and Magit versions from the integration prototypes. Choose concrete recovery-ref naming and cleanup instructions before documenting the public release.
