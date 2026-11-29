@@ -2982,6 +2982,14 @@ EOF
                 (should (derived-mode-p 'j-review-mode))
                 (should (string-match-p "a/b/\n    M c\\.el \\+2 −2\n    A payload\n"
                                         (buffer-string)))
+                (save-excursion
+                  (goto-char (point-min))
+                  (search-forward "M c.el")
+                  (should (eq (get-text-property (point) 'mouse-face) 'highlight))
+                  (should (= (next-single-property-change (point) 'mouse-face)
+                             (line-end-position)))
+                  (should (get-text-property (line-end-position) 'j-review-sidebar-node))
+                  (should (eq (get-text-property (1+ (line-end-position)) 'mouse-face) 'highlight)))
                 (should (string-match-p "▸ [0-9a-f]+ empty\n" (buffer-string)))
                 (should-not (string-match-p "No changed files" (buffer-string))))
               (should (equal (j-review-test--sidebar-row sidebar)

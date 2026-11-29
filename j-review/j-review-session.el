@@ -595,7 +595,8 @@ Highlight the row when CURRENT is non-nil.  Return its start."
     (insert "\n")
     (put-text-property start (point) 'j-review-sidebar-node node)
     (unless (eq (plist-get node :kind) 'empty)
-      (put-text-property start (point) 'mouse-face 'highlight))
+      ;; A newline without a mouse face separates adjacent hover regions.
+      (put-text-property start (1- (point)) 'mouse-face 'highlight))
     (when current
       (overlay-put (make-overlay start (point)) 'face 'j-review-sidebar-current))
     start))
