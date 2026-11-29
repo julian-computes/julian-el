@@ -32,6 +32,18 @@ The viewer SHALL show the before and after versions in side-by-side panes. The h
 - **WHEN** the viewer displays an addition or deletion
 - **THEN** it represents the absent side explicitly, and for a rename it identifies both paths.
 
+### Requirement: Highlight historical source
+Historical text panes SHALL be read-only, provide the review keys, and highlight syntax using the text, programming, or configuration mode selected by the file name.
+
+#### Scenario: Historical source highlighting
+- **WHEN** the viewer displays historical text whose file name selects a text, programming, or configuration mode
+- **THEN** each present side uses the mode for its own path, with syntax highlighting where the user's Emacs enables it.
+- **AND** file contents do not choose the mode or its settings, and the mode's hooks do not run.
+
+#### Scenario: No applicable language mode
+- **WHEN** a historical file name selects no text, programming, or configuration mode
+- **THEN** the viewer shows the text read-only in `j-review-mode`.
+
 ### Requirement: Navigate the review by keyboard
 The viewer SHALL provide next and previous commands for hunks, files, and commits. Hunk movement SHALL cross file and commit boundaries in both directions and stop at the endpoints. File and commit movement SHALL land at the first reviewable position in the destination.
 

@@ -13,6 +13,7 @@
 - [x] 2.2 Implement the historical layout with the header, before and after panes, and read-only context pane. Verify historical blobs and missing sides, file-level displays for nontext changes, alignment between committed navigation and highlighted hunks, and a recoverable small-frame failure. Test with a dirty checkout and confirm HEAD, index, working files, and visiting buffers are preserved.
 - [x] 2.3 Wire the commands directly to position calculation and view updates. Add the stock Emacs keymap and hide, resume, and end commands. Verify the previous layout is restored when hidden, resume keeps the position after ordinary source exploration, and closing a frame leaves the session recoverable. Test duplicate starts and the one-layout-per-frame rule. Document the commands and check the optional Doom and Evil bindings for conflicts.
 - [x] 2.4 Finalize and document the Lisp argument and result shapes for `j-review-open`, then route it and the interactive entry commands through shared preflight and rendering. Verify through `emacsclient` that a committed range opens in the intended existing frame, status is printable as data, and a blocked request completes without an Emacs prompt. Include a copyable launch example and document how to pick the server and pass paths and refs as arguments.
+- [x] 2.5 Highlight historical text using the language mode selected by its file name, keeping the panes read-only with the review keys. Verify highlighting, that file-local settings and mode hooks have no effect, and the key bindings.
 
 ## 3. Get review context
 
