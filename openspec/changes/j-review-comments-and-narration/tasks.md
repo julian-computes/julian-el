@@ -2,10 +2,10 @@
 
 ## 1. Review events and header extras in the core
 
-- [ ] 1.1 Add `j-review-event-functions` and a wrapped dispatcher shared with `j-review--notify-rewrite`. Report `move`, `hide`, `resume`, `rewrite`, and `end` events with the repository and position. Verify with ERT tests that a listener sees one `move` per hunk step, including counted moves, and that a failing listener is reported while later listeners still run.
-- [ ] 1.2 Report `edit` events from a buffer-local `after-save-hook` on the live source. Include the path and the line ranges changed since the last save, and collect ranges only when listeners exist. Verify with an ERT test that edits and a save in a synchronized review produce one `edit` event with the right ranges.
-- [ ] 1.3 Add `j-review-header-functions` and the `:eval` element in the review header. Verify with an ERT test that a function's string appears in the header and that a nil return leaves the header unchanged.
-- [ ] 1.4 Document the event hook and header functions in the README's extension section. Verify that `make -C j-review check` passes with no behavior change when no listener is registered.
+- [x] 1.1 Add `j-review-event-functions` and a wrapped dispatcher shared with `j-review--notify-rewrite`. Report `move`, `hide`, `resume`, `rewrite`, and `end` events with the repository and position. Verify with ERT tests that a listener sees one `move` per hunk step, including counted moves, and that a failing listener is reported while later listeners still run.
+- [x] 1.2 Report `edit` events from a buffer-local `after-save-hook` on the live source. Include the path and the line ranges changed since the last save, and collect ranges only when listeners exist. Verify with an ERT test that edits and a save in a synchronized review produce one `edit` event with the right ranges.
+- [x] 1.3 Add `j-review-header-functions` and the `:eval` element in the review header. Verify with an ERT test that a function's string appears in the header and that a nil return leaves the header unchanged.
+- [x] 1.4 Document the event hook and header functions in the README's extension section. Verify that `make -C j-review check` passes with no behavior change when no listener is registered.
 
 ## 2. Comment sessions and the log
 

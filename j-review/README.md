@@ -171,6 +171,22 @@ In a review, `M-x j-review-copy-context` (`C-c r y`) copies the review's export 
 
 All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, `:commit-ids`, and `:start-branch`. `:start-branch` is the short name of the branch checked out when the review started, or nil for a detached HEAD. `:selection-kind` is `commit`, `range`, `branch`, or `since`. A `since` review starts at a chosen commit and continues through HEAD, including the chosen commit. Its labels are the start revision and `HEAD`, and its base IDs are the parents of the start commit, or none for a root commit. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 
+### Review events
+
+Other libraries can follow a review through `j-review-event-functions`. Each function on the hook is called with one plist per event, and `:type` names the event:
+
+| Type | Reported |
+| --- | --- |
+| `move` | After the review shows a new position, once per command, including counted moves, following an entry, and returning after an amend |
+| `hide`, `resume` | When `j-review-hide` hides the layout, and when a hidden review is shown again |
+| `edit` | After the live source of a synchronized review is saved with changes |
+| `rewrite` | After a successful amend, with the fields of `j-review-after-rewrite-hook` |
+| `end` | When the review ends, before its layout and state are released |
+
+Every event has `:repository-root` and `:position`. The position plist has `:commit-index`, `:commit-count`, `:commit-id`, `:subject`, `:file-index`, `:file-count`, `:old-path`, `:new-path`, `:change-kind`, `:hunk`, `:hunk-count`, `:old-lines`, and `:new-lines`. Line ranges are `(START . END)` conses, and an END before START marks a side with no lines. File fields are nil on a commit with no changed files, and hunk fields are nil at a file-level stop. An `edit` event adds `:path` and `:ranges`, the lines changed since the previous save. An `end` event adds `:interactive`, which is non-nil when the user ran `j-review-end`. A function that signals an error is reported in the echo area, and the remaining functions still run. With no functions on the hook, j-review collects nothing for it.
+
+`j-review-header-functions` adds status text to the review header. Each function is called with the review's checkout root and returns a string or nil. The header line shows the non-nil strings. The header picks up the hook at the next move, and a function can call `force-mode-line-update` to redraw it sooner.
+
 ## Development checks
 
 Run the lint checks and ERT tests from the monorepo root. Point `PACKAGE_LINT_DIR` to the directory containing your installed copy of `package-lint.el` or `package-lint.elc`:
