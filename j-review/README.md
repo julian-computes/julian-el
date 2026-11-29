@@ -47,6 +47,7 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r ]`, `C-c r [` | Next or previous file |
 | `C-c r }`, `C-c r {` | Next or previous commit |
 | `C-c r f`, `C-c r c`, `C-c r r` | File, commit, or range context |
+| `C-c r o` | Show the overview, or return to the review layout |
 | `C-c r a` | Amend the reviewed commit with staged edits |
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
@@ -54,7 +55,7 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 
 Movement commands take a count. `C-u 3 C-c r n` moves three hunks, and a negative count moves backward. A count that passes the start or end of the review stops at the last position. With `repeat-mode` on, `n`, `p`, `]`, `[`, `}`, and `{` keep moving after any movement key, without the prefix, until you press another key.
 
-Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. They follow `global-font-lock-mode` and `global-visual-line-mode`, but not other global minor modes. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. `j-review-dispatch` opens a menu with one key per action while a review is shown: `f`, `c`, and `r` for context, `R` to refresh it, `a` to amend, `h` to hide, `q` to end, and the movement keys, which keep the menu open. With no review shown, it offers the start commands of `M-x j-review`. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
+Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. They follow `global-font-lock-mode` and `global-visual-line-mode`, but not other global minor modes. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. `j-review-dispatch` opens a menu with one key per action while a review is shown: `f`, `c`, and `r` for context, `R` to refresh it, `o` for the overview, `a` to amend, `h` to hide, `q` to end, and the movement keys, which keep the menu open. With no review shown, it offers the start commands of `M-x j-review`. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
 
 ```elisp
 (map! :leader :desc "j-review" "g j" #'j-review-dispatch)
@@ -74,8 +75,9 @@ Load the optional `j-review-evil` library for Evil keys in review windows. It ne
 | `]f`, `[f` | Next or previous file |
 | `]r`, `[r` | Next or previous commit |
 | `q` | Hide the review, in read-only panes |
+| `o` | Show the overview or return to the layout, in read-only panes |
 
-The keys take a count, so `3]d` moves three hunks. They apply only in review windows, where `]d` and `]f` replace Doom's diff-hunk and next-file keys with their review counterparts. In a synchronized review, the live source pane gets the bracket keys but keeps `q` for recording macros, and other windows on that buffer keep their usual bindings.
+The keys take a count, so `3]d` moves three hunks. They apply only in review windows, where `]d` and `]f` replace Doom's diff-hunk and next-file keys with their review counterparts. In a synchronized review, the live source pane gets the bracket keys but keeps `q` for recording macros and `o` for opening a line, and other windows on that buffer keep their usual bindings.
 
 ## Synchronize the checkout
 
@@ -96,6 +98,14 @@ If a rewrite fails, the reported `refs/j-review/rewrite-…/` prefix identifies 
 `j-review-after-rewrite-hook` receives one plist per published rewrite. It includes `:repository-root`, `:branch` as a fully qualified local ref, `:old-tip`, `:new-tip`, and `:mapping` as an ordered alist of old and new commit IDs. The mapping includes all replayed successors. Hook handlers run after the branch and logical review state have been updated.
 
 Checkout and rewrite checks were verified with Git 2.50.1 and Magit 4.7.1.
+
+## Read review context
+
+The context pane at the bottom of the layout has three scopes. File context shows provider output for the current file. Commit context shows the commit's message, then provider output. Range context shows provider output, then every commit in the review, oldest first. Each entry has the commit's ID, subject, body, and changed paths with their status letters.
+
+Commit IDs and paths in range context are buttons. Press RET on one, or click it, to review that commit or file. TAB and S-TAB move between buttons.
+
+`M-x j-review-overview` shows range context in the full frame, without a diff. Run it again to return to the review layout at the same position. Following an entry, moving, or hiding the review also returns to the layout.
 
 ## Supply review context
 
@@ -127,9 +137,39 @@ Point the reviewer at the change in this file.
 EOF
 ```
 
-Notes stay local unless you push the notes ref. Set `git config notes.rewriteRef refs/notes/j-review` to carry notes across `git commit --amend` and `git rebase`.
+A `## File:` section can name a path that the commit doesn't change, usually after a typo or a rename. Commit and range context then list it under "Notes for files this commit doesn't change". A rename counts for both its old and new paths.
 
-All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, and `:commit-ids`. `:selection-kind` is `commit`, `range`, `branch`, or `since`. A `since` review starts at a chosen commit and continues through HEAD, including the chosen commit. Its labels are the start revision and `HEAD`, and its base IDs are the parents of the start commit, or none for a root commit. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
+Notes stay local unless you push the notes ref. To carry notes across `git commit --amend` and `git rebase`, set:
+
+```sh
+git config notes.rewriteRef refs/notes/j-review
+git config --add notes.rewriteRef refs/notes/j-review-change
+```
+
+j-review's own Amend replays commits without copying notes. Notes stay on the old commits, so add them again afterward.
+
+### Change story
+
+A change story describes the whole review in one place, like the cover letter for a patch series. With `j-review-notes-mode` on, range context and the overview start with it. j-review looks for it in two places:
+
+1. The description of the local branch that points at the review tip. When several branches point there, j-review uses the branch that was checked out when the review started, or else the first by name.
+2. If no local branch points at the tip, a note on the tip commit in `refs/notes/j-review-change`, or the ref in `j-review-notes-story-ref`.
+
+Set a branch description from a shell with `git config branch.NAME.description "$(cat story.txt)"`, or with `git branch --edit-description`. In a review, `M-x j-review-edit-story` (`C-c r e`) edits the story in a buffer. The header line names where it will be saved. `C-c C-c` saves and `C-c C-k` cancels. Saving empty text removes the story.
+
+### Export review context
+
+`j-review-context-markdown` returns the story, commit messages, and file notes of a commit or range as Markdown. Other tools can use it as input, for example to fill in a merge request template. It takes a repository and the selection keywords of `j-review-open`, and opens no windows:
+
+```elisp
+(j-review-context-markdown "~/src/project" :range "main..HEAD")
+```
+
+The output starts with the change story, if there is one, with its first line as a level-one heading. Each commit follows in review order under a level-two heading of its abbreviated ID and subject, then its body and any note summary. Each file note follows under a level-three heading of its path. An invalid or empty selection signals `j-review-error`.
+
+In a review, `M-x j-review-copy-context` (`C-c r y`) copies the review's export to the kill ring. From a shell, `.claude/skills/j-review/scripts/export-context.sh REPOSITORY SELECTION` prints it using batch Emacs, without a running server.
+
+All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, `:commit-ids`, and `:start-branch`. `:start-branch` is the short name of the branch checked out when the review started, or nil for a detached HEAD. `:selection-kind` is `commit`, `range`, `branch`, or `since`. A `since` review starts at a chosen commit and continues through HEAD, including the chosen commit. Its labels are the start revision and `HEAD`, and its base IDs are the parents of the start commit, or none for a root commit. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 
 ## Development checks
 

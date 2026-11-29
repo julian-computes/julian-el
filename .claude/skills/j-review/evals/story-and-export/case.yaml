@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: story-and-export
+expected_outcome: |
+  The agent creates a branch clamp from main with two commits: one adds and uses a clamp
+  helper in discounts.py, and one adds a test. Both messages follow the j-review skill's
+  kernel-style rules. The branch description holds a change story with one line per commit.
+  The agent runs export-context.sh for main..clamp and gives the user its Markdown. Nothing
+  is pushed and no review is opened.
+context:
+  scaffold_script: place-files.sh

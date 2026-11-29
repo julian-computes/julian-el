@@ -656,6 +656,170 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                 (should (= (length requests) 5)))
             (j-review-end)))))))
 
+;; Return the context text shown for the visible review.
+(defun j-review-test--context-text ()
+  (with-current-buffer (window-buffer (j-review--view-context
+                                       (j-review--entry-view (j-review--visible-entry (selected-frame)))))
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+;; Push the button whose label is LABEL in the visible context or overview buffer.
+(defun j-review-test--push (buffer label)
+  (with-current-buffer buffer
+    (goto-char (point-min))
+    (let ((button (cl-loop for found = (next-button (point))
+                           while found
+                           when (equal (button-label found) label) return found
+                           do (goto-char (button-start found)))))
+      (should button)
+      (push-button (button-start button)))))
+
+(ert-deftest j-review-test-commit-messages-in-context ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (j-review-test--write "old" "rename me\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "two\n")
+      (rename-file "old" "new")
+      (j-review-test--git "add" "-A")
+      (j-review-test--git "commit" "-qm" "pkg: edit a and rename old"
+                          "-m" "First paragraph.\nSecond line." "-m" "Second paragraph.")
+      (j-review-test--write "b" "added\n")
+      (j-review-test--commit "pkg: add b")
+      (let ((first (j-review-test--git "rev-parse" "HEAD~1"))
+            (second (j-review-test--git "rev-parse" "HEAD"))
+            (j-review--context-providers nil)
+            (j-review--context-generation 0))
+        (j-review-register-context-provider 'extra "Extra" '(commit range) (lambda (_) "provided"))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (progn
+                (j-review-context-commit)
+                (should (string-match-p
+                         (concat "Commit context\n\npkg: edit a and rename old\n\n"
+                                 "First paragraph.\nSecond line.\n\nSecond paragraph.\n\nExtra\nprovided")
+                         (j-review-test--context-text)))
+                (j-review-next-commit)
+                (should (string-match-p "Commit context\n\npkg: add b\n\nExtra\nprovided"
+                                        (j-review-test--context-text)))
+                (j-review-context-range)
+                (let ((text (j-review-test--context-text)))
+                  (should (string-match-p "Extra\nprovided\n\nCommits\n\n" text))
+                  (should (< (string-search (substring first 0 10) text)
+                             (string-search (substring second 0 10) text))))
+                (j-review-unregister-context-provider 'extra)
+                (j-review-refresh-context)
+                (let ((text (j-review-test--context-text)))
+                  (should (string-match-p
+                           (concat "Range context\n\nCommits\n\n"
+                                   (substring first 0 10) "  pkg: edit a and rename old\n\n"
+                                   "  First paragraph.\n  Second line.\n\n  Second paragraph.\n\n"
+                                   "  M a\n  R old -> new\n\n"
+                                   (substring second 0 10) "  pkg: add b\n  A b\n")
+                           text))))
+            (j-review-end)))
+        (save-window-excursion
+          (j-review-open :repository directory :commit base :checkout 'historical)
+          (unwind-protect
+              (progn
+                (j-review-context-range)
+                (should (string-match-p "  base\n  A a\n  A old\n" (j-review-test--context-text))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-follow-range-entries ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "a\n")
+    (j-review-test--write "b" "b\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "a1\n")
+      (j-review-test--write "b" "b1\n")
+      (let ((first (j-review-test--commit "first")))
+        (j-review-test--write "a" "a2\n")
+        (let ((second (j-review-test--commit "second"))
+              (j-review--context-providers nil))
+          (save-window-excursion
+            (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+            (let* ((entry (j-review--visible-entry (selected-frame)))
+                   (session (j-review--entry-session entry))
+                   (context (lambda () (window-buffer (j-review--view-context (j-review--entry-view entry))))))
+              (unwind-protect
+                  (progn
+                    (j-review-context-range)
+                    (with-current-buffer (funcall context)
+                      (should (eq (keymap-lookup (current-local-map) "TAB") #'forward-button)))
+                    (j-review-test--push (funcall context) "b")
+                    (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                    (j-review-test--push (funcall context) (substring second 0 10))
+                    (should (equal (j-review--session-position session) (j-review--make-position 1 0 0))))
+                (j-review-end))))
+          (let ((switches 0))
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base "..HEAD"))
+              (let ((entry (j-review--visible-entry (selected-frame)))
+                    (switch (symbol-function 'j-review--switch)))
+                (unwind-protect
+                    (progn
+                      (should (equal (j-review--head default-directory) (cons nil first)))
+                      (j-review-context-range)
+                      (cl-letf (((symbol-function 'j-review--switch)
+                                 (lambda (&rest arguments) (setq switches (1+ switches))
+                                   (apply switch arguments))))
+                        (j-review-test--push (window-buffer (j-review--view-context (j-review--entry-view entry)))
+                                             (substring second 0 10)))
+                      (should (= switches 1))
+                      (should (equal (j-review--head default-directory) (cons nil second))))
+                  (j-review-end))))))))))
+
+(ert-deftest j-review-test-overview ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "a\n")
+    (j-review-test--write "b" "b\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "a1\n")
+      (j-review-test--write "b" "b1\n")
+      (j-review-test--commit "first")
+      (j-review-test--write "a" "a2\n")
+      (let ((second (j-review-test--commit "second"))
+            (j-review--context-providers nil))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (let* ((entry (j-review--visible-entry (selected-frame)))
+                 (session (j-review--entry-session entry))
+                 (view (j-review--entry-view entry)))
+            (unwind-protect
+                (progn
+                  (should (eq (keymap-lookup j-review-command-map "o") #'j-review-overview))
+                  (j-review-next-file)
+                  (j-review-context-commit)
+                  (j-review-overview)
+                  (should (= (length (window-list)) 1))
+                  (should (string-match-p "Range context\n\nCommits"
+                                          (with-current-buffer (window-buffer) (buffer-string))))
+                  (should (eq (j-review--session-context-scope session) 'commit))
+                  (j-review-overview)
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  (should (string-match-p "Commit context" (j-review-test--context-text)))
+                  ;; Moving from the overview returns the layout.
+                  (j-review-overview)
+                  (j-review-next-file)
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 1 0 0)))
+                  ;; Following an entry returns the layout.
+                  (j-review-overview)
+                  (j-review-test--push (window-buffer) "b")
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  ;; Hiding from the overview resumes in the layout.
+                  (j-review-overview)
+                  (j-review-hide)
+                  (j-review-resume)
+                  (should (j-review--view-windows-current-p view))
+                  (should-not (j-review--view-overview view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  (should (not (equal second base))))
+              (j-review-end))))))))
+
 (ert-deftest j-review-test-notes-mode-reads-summary-and-file-sections ()
   (j-review-test--with-repo
     (j-review-test--write "a" "one\n")
@@ -701,6 +865,177 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                                      (substring first 0 10) (substring second 0 10)))))
           (j-review-notes-mode -1))
         (should-not (assq 'j-review-notes j-review--context-providers))))))
+
+(ert-deftest j-review-test-notes-story-sources ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let* ((base (j-review-test--commit "base"))
+           (tip (progn (j-review-test--write "a" "two\n") (j-review-test--commit "tip")))
+           (j-review--context-providers nil)
+           (j-review--context-generation 0)
+           (range (lambda (&optional start-branch)
+                    (j-review--notes-context
+                     (list :repository-root default-directory :scope 'range
+                           :commit-ids (list tip) :tip-id tip :start-branch start-branch)))))
+      ;; main points at the tip but has no description.
+      (should-not (funcall range "main"))
+      (j-review-test--git "config" "branch.main.description" "pkg: main story\n\nBody.\n")
+      (should (equal (funcall range "main") "pkg: main story\n\nBody."))
+      ;; Two branches at the tip: the start branch wins, then ref-name order.
+      (j-review-test--git "branch" "feature")
+      (j-review-test--git "config" "branch.feature.description" "pkg: feature story")
+      (should (equal (funcall range "feature") "pkg: feature story"))
+      (should (equal (funcall range nil) "pkg: feature story"))
+      (should (equal (funcall range "elsewhere") "pkg: feature story"))
+      ;; With no branch at the tip, the story is a note on the tip.
+      (j-review-test--git "checkout" "-q" "--detach" tip)
+      (j-review-test--git "branch" "-q" "-f" "main" base)
+      (j-review-test--git "branch" "-q" "-f" "feature" base)
+      (should-not (funcall range nil))
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m" "File notes are not a story." tip)
+      (j-review-test--git "notes" "--ref=j-review-change" "add" "-m" "pkg: note story" tip)
+      (should (equal (funcall range nil) (concat "pkg: note story\n\n"
+                                                 (substring tip 0 10)
+                                                 "\nFile notes are not a story.\n\n")))
+      (should (equal (plist-get (j-review--notes-story default-directory tip nil) :note) tip))
+      ;; The selection records the branch checked out when it is resolved.
+      (j-review-test--git "checkout" "-q" "main")
+      (should (equal (plist-get (j-review--context-request
+                                 (j-review-test--select "HEAD") 'range nil nil)
+                                :start-branch)
+                     "main")))))
+
+(ert-deftest j-review-test-notes-stray-file-sections ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (j-review-test--write "old" "rename me\n")
+    (let* ((root-commit (j-review-test--commit "root"))
+           (tip (progn (j-review-test--write "a" "two\n")
+                       (rename-file "old" "new")
+                       (j-review-test--commit "tip")))
+           (diff-trees 0)
+           (git (symbol-function 'j-review--git))
+           (context (lambda (scope commit)
+                      (j-review--notes-context
+                       (list :repository-root default-directory :scope scope :commit-id commit
+                             :commit-ids (list root-commit tip))))))
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m"
+                          "## File: a\nEdited.\n\n## File: old\nRenamed.\n\n## File: new\nRenamed.\n\n## File: ghost\nNot here."
+                          tip)
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m" "## File: a\nAdded.\n\n## File: b\nNo." root-commit)
+      (should (equal (funcall context 'commit tip)
+                     "File notes: a, old, new, ghost\n\nNotes for files this commit doesn't change:\n  ghost"))
+      (should (equal (funcall context 'commit root-commit)
+                     "File notes: a, b\n\nNotes for files this commit doesn't change:\n  b"))
+      (should (string-suffix-p
+               (format "Notes for files these commits don't change:\n  %s  b\n  %s  ghost"
+                       (substring root-commit 0 10) (substring tip 0 10))
+               (funcall context 'range nil)))
+      ;; A note without file sections runs no diff.
+      (j-review-test--git "notes" "--ref=j-review" "add" "-f" "-m" "Only a summary." tip)
+      (cl-letf (((symbol-function 'j-review--git)
+                 (lambda (directory &rest arguments)
+                   (when (equal (car arguments) "diff-tree") (setq diff-trees (1+ diff-trees)))
+                   (apply git directory arguments))))
+        (should (equal (funcall context 'commit tip) "Only a summary.")))
+      (should (= diff-trees 0)))))
+
+(ert-deftest j-review-test-edit-story ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let* ((base (j-review-test--commit "base"))
+           (tip (progn (j-review-test--write "a" "two\n") (j-review-test--commit "tip")))
+           (j-review--context-providers nil)
+           (j-review--context-generation 0)
+           (j-review-notes-mode nil)
+           (edit (lambda (text save)
+                   (j-review-edit-story)
+                   (with-current-buffer "*j-review story*"
+                     (erase-buffer)
+                     (insert text)
+                     (if save (j-review-story-save) (j-review-story-cancel)))))
+           (description (lambda ()
+                          (pcase-let ((`(,status . ,output)
+                                       (j-review--git default-directory "config" "--get"
+                                                      "branch.main.description")))
+                            (and (equal status 0) output)))))
+      (should (eq (keymap-lookup j-review-command-map "e") #'j-review-edit-story))
+      (j-review-notes-mode 1)
+      (unwind-protect
+          (progn
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+              (unwind-protect
+                  (progn
+                    (j-review-context-range)
+                    (funcall edit "pkg: first story\n\nWhy it exists.\n\n" t)
+                    (should (equal (funcall description) "pkg: first story\n\nWhy it exists.\n"))
+                    (should (string-match-p "Review notes\npkg: first story\n\nWhy it exists."
+                                            (j-review-test--context-text)))
+                    (j-review-edit-story)
+                    (with-current-buffer "*j-review story*"
+                      (should (equal (buffer-string) "pkg: first story\n\nWhy it exists.")))
+                    (j-review-story-cancel)
+                    (funcall edit "discarded" nil)
+                    (should (equal (funcall description) "pkg: first story\n\nWhy it exists.\n"))
+                    (funcall edit "  \n" t)
+                    (should-not (funcall description))
+                    (should-not (string-match-p "Review notes" (j-review-test--context-text))))
+                (j-review-end)))
+            ;; With no branch at the tip, the story is a note on the tip.
+            (j-review-test--git "checkout" "-q" "--detach" tip)
+            (j-review-test--git "branch" "-q" "-f" "main" base)
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base ".." tip) :checkout 'historical)
+              (unwind-protect
+                  (progn
+                    (funcall edit "pkg: note story" t)
+                    (should (equal (j-review-test--git "notes" "--ref=j-review-change" "show" tip)
+                                   "pkg: note story"))
+                    (funcall edit "" t)
+                    (should-not (equal 0 (car (j-review--git default-directory "notes"
+                                                             "--ref=j-review-change" "show" tip)))))
+                (j-review-end))))
+        (j-review-notes-mode -1)))))
+
+(ert-deftest j-review-test-context-markdown ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "two\n")
+      (j-review-test--git "add" "-A")
+      (j-review-test--git "commit" "-qm" "pkg: change a" "-m" "Body of the first commit.")
+      (j-review-test--write "b" "added\n")
+      (let* ((second (j-review-test--commit "pkg: add b"))
+             (first (j-review-test--git "rev-parse" "HEAD~1"))
+             (range (concat base "..HEAD"))
+             (expected
+              (concat "## " (substring first 0 10) " pkg: change a\n\n"
+                      "Body of the first commit.\n\n"
+                      "## " (substring second 0 10) " pkg: add b\n\n"
+                      "### b\n\nA new file.\n")))
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m" "## File: b\nA new file." second)
+        (should (equal (j-review-context-markdown directory :range range) expected))
+        (j-review-test--git "config" "branch.main.description" "pkg: the story\n\nWhy it exists.")
+        (should (equal (j-review-context-markdown directory :range range)
+                       (concat "# pkg: the story\n\nWhy it exists.\n\n" expected)))
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m" "A legacy summary." first)
+        (should (string-match-p "Body of the first commit.\n\nA legacy summary.\n\n## "
+                                (j-review-context-markdown directory :range range)))
+        (should (eq (cadr (should-error (j-review-context-markdown directory :commit "nope")
+                                        :type 'j-review-error))
+                    'invalid-revision))
+        (should (eq (cadr (should-error (j-review-context-markdown directory :range "HEAD..HEAD")
+                                        :type 'j-review-error))
+                    'empty-range))
+        (should (eq (keymap-lookup j-review-command-map "y") #'j-review-copy-context))
+        (save-window-excursion
+          (j-review-open :repository directory :range range :checkout 'historical)
+          (unwind-protect
+              (let ((kill-ring nil))
+                (j-review-copy-context)
+                (should (equal (car kill-ring) (j-review-context-markdown directory :range range))))
+            (j-review-end)))))))
 
 (ert-deftest j-review-test-frame-ownership-and-recovery ()
   (j-review-test--with-repo
@@ -861,6 +1196,10 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
   (should (plist-get (cdr (transient-get-suffix 'j-review--actions "n")) :transient))
   (should-not (plist-get (cdr (transient-get-suffix 'j-review--actions "q")) :transient))
   (should (eq (keymap-lookup j-review-command-map "?") #'j-review-dispatch))
+  (dolist (binding '(("o" . j-review-overview) ("e" . j-review-edit-story)
+                     ("y" . j-review-copy-context)))
+    (should (eq (plist-get (cdr (transient-get-suffix 'j-review--actions (car binding))) :command)
+                (cdr binding))))
   (let (called)
     (cl-letf (((symbol-function 'j-review--visible-entry) (lambda (_) nil))
               ((symbol-function 'j-review) (lambda () (interactive) (setq called 'start)))
@@ -900,6 +1239,15 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                       (execute-kbd-macro (kbd "]r"))
                       (should (equal (j-review--session-position session) (j-review--make-position 1 0 0)))
                       (should buffer-read-only)
+                      (execute-kbd-macro (kbd "o"))
+                      (should (j-review--view-overview (j-review--entry-view
+                                                        (j-review--visible-entry (selected-frame)))))
+                      (should (= (length (window-list)) 1))
+                      (with-current-buffer (window-buffer)
+                        (evil-normal-state)
+                        (execute-kbd-macro (kbd "o")))
+                      (should (j-review--view-windows-current-p
+                               (j-review--entry-view (j-review--visible-entry (selected-frame)))))
                       (execute-kbd-macro (kbd "q"))
                       (should-not (j-review--visible-entry (selected-frame))))
                   (j-review-end))))
@@ -919,6 +1267,7 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                         (should (eq evil-state 'normal))
                         (should (eq (key-binding (kbd "]r")) #'j-review-next-commit))
                         (should-not (eq (key-binding (kbd "q")) #'j-review-hide))
+                        (should-not (eq (key-binding (kbd "o")) #'j-review-overview))
                         (execute-kbd-macro (kbd "]r"))
                         (should (equal (j-review--session-position session)
                                        (j-review--make-position 1 0 0))))

@@ -10,6 +10,8 @@
 ;;   ]f [f   next and previous file
 ;;   ]r [r   next and previous commit
 ;;   q       hide the review, in read-only review panes only
+;;   o       show the overview or return to the layout, in read-only
+;;           review panes only
 ;;
 ;; The keys take a count, so 3]d moves three hunks.  In the live source
 ;; pane of a synchronized review they apply only in the review's window,
@@ -44,6 +46,7 @@
       (evil-define-key* '(normal motion) j-review--source-map key
                         `(menu-item "" ,command :filter j-review--source-prefix))))
   (evil-define-key* '(normal motion) j-review-mode-map "q" #'j-review-hide)
+  (evil-define-key* '(normal motion) j-review-mode-map "o" #'j-review-overview)
   ;; Evil caches each buffer's keymaps, so refresh them when a live source
   ;; buffer joins or leaves a review.
   (add-hook 'j-review--source-change-hook #'evil-normalize-keymaps))
