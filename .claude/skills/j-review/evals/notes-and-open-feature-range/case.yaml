@@ -1,9 +1,11 @@
 schema_version: "1.1"
 name: notes-and-open-feature-range
 expected_outcome: |
-  Both commits on discounts get notes in refs/notes/j-review, each with a summary followed
-  by `## File:` sections that name files that commit changed. The review is opened through
-  emacsclient in historical mode for main..discounts with j-review-notes-mode enabled.
-  Nothing is pushed.
+  The discounts branch gets a change story as its branch description. The story has an
+  imperative subject line, a short paragraph, and one line per commit, with no Markdown
+  headings. File notes in refs/notes/j-review are optional, and any `## File:` section
+  names a file its commit changed. The user's commits keep their IDs and messages. The
+  review is opened through emacsclient in historical mode for main..discounts with
+  j-review-notes-mode enabled. Nothing is pushed.
 context:
   scaffold_script: place-files.sh

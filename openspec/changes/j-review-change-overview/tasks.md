@@ -27,7 +27,7 @@
 
 ## 6. Update the j-review skill
 
-- [ ] 6.1 Rewrite the notes and messages sections of `SKILL.md` as the design describes. Use the four agreed texts as examples. Document the story in the branch description, the export script, and the `notes.rewriteRef` setting for both refs. Verify that every command in the skill runs as written against a temporary repository.
+- [x] 6.1 Rewrite the notes and messages sections of `SKILL.md` as the design describes. Use the four agreed texts as examples. Document the story in the branch description, the export script, and the `notes.rewriteRef` setting for both refs. Verify that every command in the skill runs as written against a temporary repository.
 - [ ] 6.2 Update the evals. Replace the summary graders with graders for the commit-message rules. Allow commits without notes. Add a case where the agent writes a branch story for a two-commit range and exports it. Verify by running each eval once and recording the results in this task.
 
 ## 7. Integration
