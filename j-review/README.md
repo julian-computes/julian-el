@@ -57,7 +57,7 @@ Movement commands take a count. `C-u 3 C-c r n` moves three hunks, and a negativ
 Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. They follow `global-font-lock-mode` and `global-visual-line-mode`, but not other global minor modes. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. `j-review-dispatch` opens a menu with one key per action while a review is shown: `f`, `c`, and `r` for context, `R` to refresh it, `a` to amend, `h` to hide, `q` to end, and the movement keys, which keep the menu open. With no review shown, it offers the start commands of `M-x j-review`. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
 
 ```elisp
-(map! :leader :desc "Git revision review" "g j" #'j-review-dispatch)
+(map! :leader :desc "j-review" "g j" #'j-review-dispatch)
 ```
 
 ### Evil and Doom
