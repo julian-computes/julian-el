@@ -1,0 +1,359 @@
+;;; j-review-model.el --- Committed changes for j-review -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: MIT
+
+;;; Commentary:
+
+;; Private part of j-review: resolve revisions, read changed files and
+;; hunks from Git, compute review positions, and collect provider context.
+;; It opens no windows and changes no repository state.
+;; Load `j-review' instead of this file.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+
+(defun j-review--fail (reason message)
+  "Report a review blocker with symbolic REASON and descriptive MESSAGE."
+  (signal 'j-review-error (list reason message)))
+
+(cl-defstruct (j-review--selection (:constructor j-review--make-selection))
+  root git-directory kind labels bases tip commits details)
+
+(cl-defstruct (j-review--commit (:constructor j-review--make-commit))
+  id parent merge subject files)
+
+(cl-defstruct (j-review--file (:constructor j-review--make-file))
+  kind old-path new-path old-mode new-mode old-id new-id comparison)
+
+(cl-defstruct (j-review--comparison (:constructor j-review--make-comparison))
+  kind hunks)
+
+(cl-defstruct (j-review--position (:constructor j-review--make-position (commit &optional file hunk)))
+  commit file hunk)
+
+(defvar j-review--context-providers nil
+  "Providers keyed by identifier in registration order.")
+
+(defvar j-review--context-generation 0
+  "Counter used to refresh the view after provider registration changes.")
+
+;;; Read committed changes
+
+(defun j-review--git (directory &rest arguments)
+  "Run read-only Git ARGUMENTS in DIRECTORY, returning (STATUS . BYTES)."
+  (let ((default-directory directory)
+        (coding-system-for-read 'no-conversion)
+        (coding-system-for-write 'utf-8-unix)
+        (process-environment (copy-sequence process-environment)))
+    ;; Keep partial-clone object reads offline by disabling on-demand fetches.
+    (setenv "GIT_NO_LAZY_FETCH" "1")
+    ;; Skip optional writes and locks, such as refreshing the index for status.
+    (setenv "GIT_OPTIONAL_LOCKS" "0")
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (let ((status (apply #'process-file "git" nil (list t nil) nil arguments)))
+        (cons status (buffer-string))))))
+
+(defun j-review--git-read (directory &rest arguments)
+  "Return the output of Git ARGUMENTS in DIRECTORY or report a blocker."
+  (pcase-let ((`(,status . ,output) (apply #'j-review--git directory arguments)))
+    (unless (equal status 0)
+      (j-review--fail 'git-error
+                      (format "Git %s failed (status %s)" (car arguments) status)))
+    output))
+
+(defun j-review--decode-path (bytes)
+  "Decode Git path BYTES using the local file name coding system."
+  (decode-coding-string bytes (or file-name-coding-system
+                                  default-file-name-coding-system 'utf-8-unix)))
+
+(defun j-review--repository (path)
+  "Return the canonical checkout root and Git directory for PATH."
+  (unless (and (stringp path) (not (file-remote-p path)) (file-directory-p path))
+    (j-review--fail 'invalid-repository "Specify an existing local checkout directory"))
+  (let* ((directory (file-name-as-directory (expand-file-name path)))
+         (top (j-review--git directory "rev-parse" "--show-toplevel")))
+    (unless (equal (car top) 0)
+      (j-review--fail 'invalid-repository "Directory is outside a Git checkout"))
+    (let ((root (j-review--decode-path (string-remove-suffix "\n" (cdr top))))
+          (git-dir (j-review--git-read directory "rev-parse" "--absolute-git-dir")))
+      (cons (file-name-as-directory (file-truename root))
+            (file-truename (j-review--decode-path (string-remove-suffix "\n" git-dir)))))))
+
+(defun j-review--resolve (root revision)
+  "Resolve REVISION to a commit object ID in the checkout at ROOT."
+  (pcase-let ((`(,status . ,output)
+               (j-review--git root "rev-parse" "--verify" "--end-of-options"
+                              (concat revision "^{commit}"))))
+    (unless (equal status 0)
+      (j-review--fail 'invalid-revision (format "Cannot resolve %S to a commit" revision)))
+    (string-remove-suffix "\n" output)))
+
+(defun j-review--selection-for (repository commit range branch base &optional worktree)
+  "Resolve a committed selection in REPOSITORY.
+Supply COMMIT, RANGE, or BRANCH with BASE.
+Use WORKTREE if the checkout root and Git directory have been resolved."
+  (unless (and (= 1 (length (delq nil (list commit range branch))))
+               (eq (not (null branch)) (not (null base)))
+               (cl-every (lambda (value) (or (null value) (and (stringp value)
+                                                              (not (string-empty-p value)))))
+                         (list commit range branch base)))
+    (j-review--fail 'invalid-selection "Specify a commit, a BASE..TIP range, or a branch and base"))
+  (pcase-let* ((`(,root . ,git-directory) (or worktree (j-review--repository repository)))
+               (kind (cond (commit 'commit) (range 'range) (t 'branch)))
+               (labels (pcase kind
+                         ('commit (list commit))
+                         ('branch (list base branch))
+                         ('range
+                          (unless (string-match "\\`\\(.+?\\)\\.\\.\\(.+\\)\\'" range)
+                            (j-review--fail 'invalid-selection "Use BASE..TIP for an explicit range"))
+                          (let ((left (match-string 1 range))
+                                (right (match-string 2 range)))
+                            (when (or (string-suffix-p "." left) (string-prefix-p "." right))
+                              (j-review--fail 'invalid-selection "Use BASE..TIP for an explicit range"))
+                            (list left right)))))
+               (tip (j-review--resolve root (car (last labels))))
+               (bases (pcase kind
+                        ('range (list (j-review--resolve root (car labels))))
+                        ('branch
+                         (let* ((base-id (j-review--resolve root base))
+                                (result (j-review--git root "merge-base" "--all" base-id tip)))
+                           (when (equal (car result) 1)
+                             (j-review--fail 'unrelated-branches "Branches have no common ancestor"))
+                           (unless (equal (car result) 0)
+                             (j-review--fail 'git-error "Git could not find a merge base"))
+                           (split-string (cdr result) "\n" t)))))
+               (ids (if commit (list tip)
+                      (split-string
+                       (apply #'j-review--git-read root "rev-list" "--topo-order" "--reverse"
+                              tip "--not" bases)
+                       "\n" t))))
+    (unless ids
+      (j-review--fail 'empty-range "The review range contains no commits"))
+    (j-review--make-selection :root root :git-directory git-directory :kind kind
+                              :labels labels :bases bases :tip tip :commits (vconcat ids)
+                              :details (make-hash-table :test #'equal))))
+
+(defun j-review--parse-files (bytes)
+  "Parse NUL-delimited Git diff output BYTES into a vector of changed files."
+  (let ((fields (split-string bytes "\0" t))
+        files)
+    (while fields
+      (let* ((header (split-string (pop fields) " " t))
+             (old-mode (string-remove-prefix ":" (nth 0 header)))
+             (new-mode (nth 1 header))
+             (status (aref (nth 4 header) 0))
+             (source (j-review--decode-path (pop fields)))
+             (destination (if (memq status '(?R ?C))
+                              (j-review--decode-path (pop fields)) source)))
+        (push (j-review--make-file
+               :kind (pcase status
+                       (?A 'added) (?D 'deleted) (?R 'renamed) (?C 'copied)
+                       (?T 'type-changed) (_ 'modified))
+               :old-path (unless (= status ?A) source)
+               :new-path (unless (= status ?D) destination)
+               :old-mode old-mode :new-mode new-mode
+               :old-id (nth 2 header) :new-id (nth 3 header))
+              files)))
+    (vconcat (nreverse files))))
+
+(defun j-review--commit-at (selection index)
+  "Return details for the commit at INDEX in SELECTION, loading on demand."
+  (let* ((id (aref (j-review--selection-commits selection) index))
+         (cache (j-review--selection-details selection))
+         (root (j-review--selection-root selection)))
+    (or (gethash id cache)
+        (pcase-let* ((`(,parents ,subject)
+                      (split-string (j-review--git-read root "show" "-s" "--no-notes"
+                                                        "--format=%P%x00%s" id) "\0"))
+                     (parent-ids (split-string parents " " t))
+                     (parent (car parent-ids))
+                     (arguments (if parent (list parent id) (list "--root" id)))
+                     (raw (apply #'j-review--git-read root "diff-tree" "--no-commit-id"
+                                 "--no-ext-diff" "--no-textconv" "--no-abbrev"
+                                 "--raw" "-r" "-M" "-z" arguments)))
+          (puthash id (j-review--make-commit
+                       :id id :parent parent :merge (not (null (cdr parent-ids)))
+                       :subject (decode-coding-string (string-remove-suffix "\n" subject)
+                                                      'utf-8-unix)
+                       :files (j-review--parse-files raw))
+                   cache)))))
+
+(defun j-review--file-at (selection position)
+  "Return the changed file at POSITION in SELECTION, or nil for an empty commit."
+  (when-let* ((index (j-review--position-file position)))
+    (aref (j-review--commit-files
+           (j-review--commit-at selection (j-review--position-commit position)))
+          index)))
+
+(defun j-review--regular-mode-p (mode)
+  "Return non-nil when Git file MODE denotes a regular file."
+  (string-prefix-p "100" mode))
+
+(defun j-review--file-bytes (selection file)
+  "Return the before and after bytes of FILE in SELECTION.
+Represent an absent side with an empty string."
+  (let ((root (j-review--selection-root selection)))
+    (cons (if (j-review--file-old-path file)
+              (j-review--git-read root "cat-file" "blob" (j-review--file-old-id file))
+            "")
+          (if (j-review--file-new-path file)
+              (j-review--git-read root "cat-file" "blob" (j-review--file-new-id file))
+            ""))))
+
+(defun j-review--native-hunks (before after)
+  "Return the before and after line anchors from `diff' on BEFORE and AFTER."
+  (let ((left (make-temp-file "j-review-before-"))
+        right
+        (coding-system-for-write 'no-conversion))
+    (unwind-protect
+        (progn
+          (setq right (make-temp-file "j-review-after-"))
+          (write-region before nil left nil 'silent)
+          (write-region after nil right nil 'silent)
+          (with-temp-buffer
+            (let ((status (call-process "diff" nil t nil left right)))
+              (unless (memq status '(0 1))
+                (j-review--fail 'diff-error "diff could not compare the historical blobs")))
+            (goto-char (point-min))
+            (let (hunks)
+              (while (re-search-forward
+                      "^\\([0-9]+\\)\\(?:,[0-9]+\\)?\\([acd]\\)\\([0-9]+\\)" nil t)
+                (let ((left (string-to-number (match-string 1)))
+                      (right (string-to-number (match-string 3)))
+                      (kind (aref (match-string 2) 0)))
+                  (push (cons (+ left (if (= kind ?a) 1 0))
+                              (+ right (if (= kind ?d) 1 0)))
+                        hunks)))
+              (vconcat (nreverse hunks)))))
+      (delete-file left)
+      (when right (delete-file right)))))
+
+(defun j-review--comparison-for (selection file)
+  "Return the comparison kind and hunk count of FILE in SELECTION."
+  (or (j-review--file-comparison file)
+      (setf (j-review--file-comparison file)
+            (cond
+             ((or (and (j-review--file-old-path file)
+                       (not (j-review--regular-mode-p (j-review--file-old-mode file))))
+                  (and (j-review--file-new-path file)
+                       (not (j-review--regular-mode-p (j-review--file-new-mode file))))
+                  (equal (j-review--file-old-id file) (j-review--file-new-id file)))
+              (j-review--make-comparison :kind 'metadata))
+             (t
+              (pcase-let ((`(,before . ,after) (j-review--file-bytes selection file)))
+                (if (or (string-search "\0" before) (string-search "\0" after))
+                    (j-review--make-comparison :kind 'binary)
+                  (j-review--make-comparison
+                   :kind 'text :hunks (j-review--native-hunks before after)))))))))
+
+;;; Move through the review
+
+(defun j-review--edge-of-file (selection commit file &optional last)
+  "Return the first review position in FILE of COMMIT in SELECTION.
+Use the last hunk when LAST is non-nil."
+  (let* ((position (j-review--make-position commit file))
+         (entry (j-review--file-at selection position))
+         (count (and entry (length (j-review--comparison-hunks
+                                    (j-review--comparison-for selection entry))))))
+    (when (and count (> count 0))
+      (setf (j-review--position-hunk position) (if last (1- count) 0)))
+    position))
+
+(defun j-review--edge-of-commit (selection commit &optional last-file last-hunk)
+  "Return the first review position in COMMIT in SELECTION.
+Choose the last file if LAST-FILE is non-nil and its last hunk if
+LAST-HUNK is non-nil."
+  (let* ((details (j-review--commit-at selection commit))
+         (count (length (j-review--commit-files details))))
+    (j-review--edge-of-file selection commit (when (> count 0) (if last-file (1- count) 0))
+                            last-hunk)))
+
+(defun j-review--neighbor-file (selection position direction &optional last)
+  "Find the file adjacent to POSITION in SELECTION in DIRECTION.
+DIRECTION is 1 for forward and -1 for backward.  Land on the last hunk
+when LAST is non-nil."
+  (let* ((commit (j-review--position-commit position))
+         (file (j-review--position-file position))
+         (limit (length (j-review--selection-commits selection)))
+         (index (+ (or file (if (> direction 0) -1 0)) direction))
+         (count (length (j-review--commit-files (j-review--commit-at selection commit)))))
+    (if (<= 0 index (1- count))
+        (j-review--edge-of-file selection commit index last)
+      (cl-loop for next = (+ commit direction) then (+ next direction)
+               while (<= 0 next (1- limit))
+               for edge = (j-review--edge-of-commit selection next (< direction 0) last)
+               when (j-review--position-file edge) return edge))))
+
+(defun j-review--destination (selection position unit direction)
+  "Find the review position one UNIT away from POSITION in SELECTION.
+UNIT is a commit, file, or hunk.  DIRECTION is 1 for forward or -1 for
+backward.  Return nil at the boundary."
+  (let ((commit (j-review--position-commit position))
+        (file (j-review--position-file position))
+        (hunk (j-review--position-hunk position)))
+    (pcase unit
+      ('commit
+       (let ((next (+ commit direction)))
+         (when (<= 0 next (1- (length (j-review--selection-commits selection))))
+           (j-review--edge-of-commit selection next))))
+      ('file (j-review--neighbor-file selection position direction))
+      ('hunk
+       (let* ((next (and hunk (+ hunk direction)))
+              (entry (and next (j-review--file-at selection position))))
+         (if (and next (<= 0 next (1- (length (j-review--comparison-hunks
+                                               (j-review--comparison-for selection entry))))))
+             (j-review--make-position commit file next)
+           (j-review--neighbor-file selection position direction (< direction 0))))))))
+
+;;; Show the review
+
+(defun j-review--label-path (path)
+  "Return a display label for PATH, or an absence label for nil."
+  (if path
+      (replace-regexp-in-string "[[:cntrl:]]" (lambda (character) (format "\\x%02x" (aref character 0)))
+                                path t t)
+    "(absent)"))
+
+;;; Get review context
+
+(defun j-review--context-request (selection scope commit file)
+  "Build a context request for SELECTION at SCOPE, COMMIT, and FILE."
+  (append
+   (list :repository-root (j-review--selection-root selection)
+         :scope scope
+         :selection-kind (j-review--selection-kind selection)
+         :selection-labels (j-review--selection-labels selection)
+         :base-ids (j-review--selection-bases selection)
+         :tip-id (j-review--selection-tip selection)
+         :commit-ids (append (j-review--selection-commits selection) nil))
+   (when (memq scope '(file commit))
+     (list :commit-id (j-review--commit-id commit)
+           :parent-id (j-review--commit-parent commit)))
+   (when (eq scope 'file)
+     (list :old-path (j-review--file-old-path file)
+           :new-path (j-review--file-new-path file)
+           :change-kind (j-review--file-kind file)))))
+
+(defun j-review--copy-context-value (value)
+  "Copy mutable parts of VALUE before passing it to a context provider."
+  (cond ((stringp value) (copy-sequence value))
+        ((consp value) (mapcar #'j-review--copy-context-value value))
+        (t value)))
+
+(defun j-review--collect-context (request)
+  "Return provider headings and results for REQUEST in registration order."
+  (cl-loop for (_id heading scopes function) in j-review--context-providers
+           when (memq (plist-get request :scope) scopes)
+           append
+           (condition-case failure
+               (let ((text (funcall function (j-review--copy-context-value request))))
+                 (cond ((or (null text) (equal text "")) nil)
+                       ((stringp text) (list (cons heading (substring-no-properties text))))
+                       (t (list (cons heading "Provider must return text or nil.")))))
+             (error (list (cons heading (format "Provider error: %s" (error-message-string failure))))))))
+
+(provide 'j-review-model)
+;;; j-review-model.el ends here

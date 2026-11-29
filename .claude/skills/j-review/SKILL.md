@@ -54,7 +54,7 @@ Use the bundled script. It checks for a server, loads j-review, turns on `j-revi
 .claude/skills/j-review/scripts/open-review.sh -l <path-to>/j-review.el <repository> <BASE..TIP or commit>
 ```
 
-- `-l` loads that copy of `j-review.el` into the server. In the julian-el repository, pass `j-review/j-review.el` so the review runs the code in the checkout, including any changes you just made to j-review itself. Elsewhere, omit `-l` if the user's Emacs already provides j-review. If you don't know, ask where the package lives.
+- `-l` loads that copy of `j-review.el`, and the other j-review files beside it, into the server. In the julian-el repository, pass `j-review/j-review.el` so the review runs the code in the checkout, including any changes you just made to j-review itself. Elsewhere, omit `-l` if the user's Emacs already provides j-review. If you don't know, ask where the package lives.
 - `-s NAME` targets a named server. When the default fails, look for sockets in `${TMPDIR:-/tmp}/emacs$(id -u)/` or `${XDG_RUNTIME_DIR}/emacs/` before concluding none is running.
 - The script always uses **historical** mode, which never touches the checkout. Synchronized mode checks out a detached HEAD in the user's working tree, so use it only when the user asks.
 

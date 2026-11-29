@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'j-review)
+(require 'j-review-notes)
 
 ;; Stubbing minibuffer primitives does not need native compiler trampolines.
 (setq native-comp-enable-subr-trampolines nil)
@@ -55,7 +56,8 @@
   (let ((executable (expand-file-name invocation-name invocation-directory))
         (library (locate-library "j-review")))
     (should (equal
-             0 (call-process executable nil nil nil "-Q" "--batch" "-l" library "--eval"
+             0 (call-process executable nil nil nil "-Q" "--batch"
+                                           "-L" (file-name-directory library) "-l" library "--eval"
                              "(kill-emacs (if (and (featurep 'j-review) (not (or (featurep 'magit) (featurep 'evil)))) 0 1))")))))
 
 (ert-deftest j-review-test-selection ()

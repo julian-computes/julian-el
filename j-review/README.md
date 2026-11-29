@@ -4,20 +4,28 @@ Review committed Git changes side by side in GNU Emacs 31.1 or later. The viewer
 
 ## Open a review
 
-Load `j-review/j-review.el` with `M-x load-file`. Use `M-x j-review` to choose a commit, an explicit `BASE..TIP` range, or a branch and base. From the monorepo root, this example opens the last two commits in the running Emacs server:
+j-review is split into `j-review.el`, its public interface, and the private `j-review-model.el` and `j-review-session.el`. Add the `j-review` directory to `load-path` and require the package:
+
+```elisp
+(add-to-list 'load-path "/path/to/julian-el/j-review")
+(require 'j-review)
+```
+
+Use `M-x j-review` to choose a commit, an explicit `BASE..TIP` range, or a branch and base. From the monorepo root, this example opens the last two commits in the running Emacs server:
 
 ```sh
 emacsclient --eval -- '
-  (let ((library (pop server-eval-args-left))
+  (let ((directory (pop server-eval-args-left))
         (repository (pop server-eval-args-left))
         (range (pop server-eval-args-left)))
-    (unless (featurep (quote j-review)) (load library nil t))
+    (add-to-list (quote load-path) directory)
+    (require (quote j-review))
     (j-review-open :repository repository :range range
                    :checkout (quote historical)))' \
-  "$PWD/j-review/j-review.el" "$PWD" 'HEAD~2..HEAD'
+  "$PWD/j-review" "$PWD" 'HEAD~2..HEAD'
 ```
 
-Pass `--socket-name NAME` before `--eval` to select a named server. The expression consumes the library path, repository path, and range as arguments. The running Emacs must be able to access those paths.
+Pass `--socket-name NAME` before `--eval` to select a named server. The expression consumes the package directory, repository path, and range as arguments. The running Emacs must be able to access those paths.
 
 `j-review-open` takes keyword arguments. Supply `:repository` and exactly one of `:commit`, `:range`, or `:branch` with `:base`. The optional `:frame` is a live Emacs frame and defaults to the selected frame. Pass `:checkout 'historical` or `:checkout 'synchronized` to override `j-review-synchronize-checkout`, which starts enabled.
 
@@ -82,7 +90,7 @@ For example, this provider shows local Git notes in Commit context when a note e
 
 ### Review notes in Git
 
-Enable `j-review-notes-mode` to show Git notes from `refs/notes/j-review`, or the ref in `j-review-notes-ref`, as review context. Each note belongs to a commit. Its opening text is the summary shown in Commit and Range context. Each `## File: PATH` line starts the File context for that path, matched against the new path and then the old path:
+Load the optional `j-review-notes` library with `(require 'j-review-notes)` and enable `j-review-notes-mode` to show Git notes from `refs/notes/j-review`, or the ref in `j-review-notes-ref`, as review context. Each note belongs to a commit. Its opening text is the summary shown in Commit and Range context. Each `## File: PATH` line starts the File context for that path, matched against the new path and then the old path:
 
 ```sh
 git notes --ref=j-review add -F - HEAD <<'EOF'

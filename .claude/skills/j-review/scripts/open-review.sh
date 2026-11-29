@@ -5,8 +5,9 @@
 #
 #   SELECTION  BASE..TIP for a range, or a single commit.
 #   -s SOCKET  Emacs server name or socket path (default: the default server).
-#   -l LIBRARY Path to j-review.el to load first, so the server runs that copy.
-#              Without it, the server must already be able to (require 'j-review).
+#   -l LIBRARY Path to j-review.el. Loads it and the j-review files beside it, so
+#              the server runs that copy. Without it, the server must already be
+#              able to (require 'j-review-notes).
 #
 # Prints the j-review-open result plist and the first lines of the context
 # pane.  Exits 2 when no server answers, and 1 when the review is blocked.
@@ -19,12 +20,12 @@ while getopts "s:l:" option; do
   case "$option" in
     s) socket=(-s "$OPTARG") ;;
     l) library=$(cd "$(dirname "$OPTARG")" && pwd)/$(basename "$OPTARG") ;;
-    *) sed -n '2,13p' "$0"; exit 64 ;;
+    *) sed -n '2,14p' "$0"; exit 64 ;;
   esac
 done
 shift $((OPTIND - 1))
 if [ $# -ne 2 ]; then
-  sed -n '2,13p' "$0"
+  sed -n '2,14p' "$0"
   exit 64
 fi
 repository=$(cd "$1" && pwd)
@@ -45,8 +46,14 @@ result=$(emacsclient ${socket[@]+"${socket[@]}"} --eval -- '
                               (frame-list))
                     (selected-frame))))
     (if (string-empty-p library)
-        (require (quote j-review))
-      (load library nil t t))
+        (require (quote j-review-notes))
+      ;; Reload every file so the server runs the copy in that directory.
+      (let ((directory (file-name-directory library)))
+        (add-to-list (quote load-path) directory)
+        (dolist (name (quote ("j-review-model" "j-review-session" "j-review" "j-review-notes")))
+          (let ((file (expand-file-name (concat name ".el") directory)))
+            (when (file-exists-p file)
+              (load file nil t t))))))
     (j-review-notes-mode 1)
     (let ((result (apply (function j-review-open)
                          :repository repository :checkout (quote historical) :frame frame
