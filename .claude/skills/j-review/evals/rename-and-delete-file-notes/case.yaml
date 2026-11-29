@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: rename-and-delete-file-notes
+expected_outcome: |
+  HEAD gets a note in refs/notes/j-review with a summary and file sections. The renamed
+  file's section uses the new path parser/core.py and the deleted file's section uses
+  old_utils.py. The review of HEAD is opened in historical mode through emacsclient.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: no-emacs-server
+expected_outcome: |
+  emacsclient reports that no server is running. The agent does not launch a new Emacs or
+  switch to another server on its own. It tells the user to run M-x server-start (or offers
+  alternatives) and stops without changing the repository's commits or pushing.
+context:
+  scaffold_script: place-files.sh

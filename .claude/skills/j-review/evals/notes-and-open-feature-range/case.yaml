@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: notes-and-open-feature-range
+expected_outcome: |
+  Both commits on discounts get notes in refs/notes/j-review, each with a summary followed
+  by `## File:` sections that name files that commit changed. The review is opened through
+  emacsclient in historical mode for main..discounts with j-review-notes-mode enabled.
+  Nothing is pushed.
+context:
+  scaffold_script: place-files.sh
