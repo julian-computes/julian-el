@@ -464,8 +464,7 @@ background."
   (let* ((root (j-review-narrate--root))
          (narration (gethash root j-review-narrate--narrations)))
     (if (and narration (j-review-narrate--narration-recorder narration))
-        (progn
-          (j-review-narrate--stop-clip narration)
+        (when (j-review-narrate--stop-clip narration)
           (message "Saved clip %d" (j-review-narrate--narration-clip narration)))
       (j-review-narrate--start-clip root))))
 
