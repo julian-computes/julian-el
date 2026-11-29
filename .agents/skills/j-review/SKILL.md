@@ -1,6 +1,7 @@
 ---
 name: j-review
-description: Hand finished, committed changes to the user for review in their running GNU Emacs with j-review, with clear commit messages, a change story for the range, and Git notes for files that need them. Use this whenever you have committed work the user should look at before pushing or merging, or when they say "open it in j-review", "let me review the changes", "show me the diff in Emacs", "review before I push", or ask you to leave review notes or context on commits. Also use it to write or fix commit messages, change stories, or j-review notes (refs/notes/j-review) on existing commits, and to export review context as Markdown for a merge request.
+description: Commit finished work with kernel-style messages, add a change story and file notes, and open the range for review in the running Emacs with j-review. Can also export the review context as Markdown for a merge request.
+disable-model-invocation: true
 ---
 
 # Hand off changes for review in j-review

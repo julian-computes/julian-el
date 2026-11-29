@@ -5,4 +5,4 @@ timeout_seconds: 900
 allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash]
 ---
 
-open the last commit in ./shop in j-review for me so I can look it over (j-review lives at ~/projects/julian-el/j-review/j-review.el)
+/j-review open the last commit in ./shop in j-review for me so I can look it over (j-review lives at ~/projects/julian-el/j-review/j-review.el)
