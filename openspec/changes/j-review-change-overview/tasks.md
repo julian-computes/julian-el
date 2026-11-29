@@ -13,8 +13,8 @@
 
 ## 3. Read and edit the change story
 
-- [ ] 3.1 Record the branch checked out at resolve time and pass it as `:start-branch` in context requests. Add `j-review-notes-story-ref`, and look up the story in the notes provider's range scope as the design describes. Verify with ERT: a branch description at the tip, two branches with the start branch preferred, two branches with neither checked out, the fallback note, and no story. Document the story sources and `:start-branch` in the README.
-- [ ] 3.2 Add `j-review-edit-story`, `j-review-story-mode`, and the `e` binding. Verify with ERT that saving writes a branch description or a fallback note, that empty text removes either one, that canceling changes nothing, and that an open review shows the new story without a manual refresh. Document the command in the README.
+- [x] 3.1 Record the branch checked out at resolve time and pass it as `:start-branch` in context requests. Add `j-review-notes-story-ref`, and look up the story in the notes provider's range scope as the design describes. Verify with ERT: a branch description at the tip, two branches with the start branch preferred, two branches with neither checked out, the fallback note, and no story. Document the story sources and `:start-branch` in the README.
+- [x] 3.2 Add `j-review-edit-story`, `j-review-story-mode`, and the `e` binding. Verify with ERT that saving writes a branch description or a fallback note, that empty text removes either one, that canceling changes nothing, and that an open review shows the new story without a manual refresh. Document the command in the README.
 
 ## 4. Check file notes
 

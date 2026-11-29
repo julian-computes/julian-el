@@ -866,6 +866,103 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
           (j-review-notes-mode -1))
         (should-not (assq 'j-review-notes j-review--context-providers))))))
 
+(ert-deftest j-review-test-notes-story-sources ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let* ((base (j-review-test--commit "base"))
+           (tip (progn (j-review-test--write "a" "two\n") (j-review-test--commit "tip")))
+           (j-review--context-providers nil)
+           (j-review--context-generation 0)
+           (range (lambda (&optional start-branch)
+                    (j-review--notes-context
+                     (list :repository-root default-directory :scope 'range
+                           :commit-ids (list tip) :tip-id tip :start-branch start-branch)))))
+      ;; main points at the tip but has no description.
+      (should-not (funcall range "main"))
+      (j-review-test--git "config" "branch.main.description" "pkg: main story\n\nBody.\n")
+      (should (equal (funcall range "main") "pkg: main story\n\nBody."))
+      ;; Two branches at the tip: the start branch wins, then ref-name order.
+      (j-review-test--git "branch" "feature")
+      (j-review-test--git "config" "branch.feature.description" "pkg: feature story")
+      (should (equal (funcall range "feature") "pkg: feature story"))
+      (should (equal (funcall range nil) "pkg: feature story"))
+      (should (equal (funcall range "elsewhere") "pkg: feature story"))
+      ;; With no branch at the tip, the story is a note on the tip.
+      (j-review-test--git "checkout" "-q" "--detach" tip)
+      (j-review-test--git "branch" "-q" "-f" "main" base)
+      (j-review-test--git "branch" "-q" "-f" "feature" base)
+      (should-not (funcall range nil))
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m" "File notes are not a story." tip)
+      (j-review-test--git "notes" "--ref=j-review-change" "add" "-m" "pkg: note story" tip)
+      (should (equal (funcall range nil) (concat "pkg: note story\n\n"
+                                                 (substring tip 0 10)
+                                                 "\nFile notes are not a story.\n\n")))
+      (should (equal (plist-get (j-review--notes-story default-directory tip nil) :note) tip))
+      ;; The selection records the branch checked out when it is resolved.
+      (j-review-test--git "checkout" "-q" "main")
+      (should (equal (plist-get (j-review--context-request
+                                 (j-review-test--select "HEAD") 'range nil nil)
+                                :start-branch)
+                     "main")))))
+
+(ert-deftest j-review-test-edit-story ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let* ((base (j-review-test--commit "base"))
+           (tip (progn (j-review-test--write "a" "two\n") (j-review-test--commit "tip")))
+           (j-review--context-providers nil)
+           (j-review--context-generation 0)
+           (j-review-notes-mode nil)
+           (edit (lambda (text save)
+                   (j-review-edit-story)
+                   (with-current-buffer "*j-review story*"
+                     (erase-buffer)
+                     (insert text)
+                     (if save (j-review-story-save) (j-review-story-cancel)))))
+           (description (lambda ()
+                          (pcase-let ((`(,status . ,output)
+                                       (j-review--git default-directory "config" "--get"
+                                                      "branch.main.description")))
+                            (and (equal status 0) output)))))
+      (should (eq (keymap-lookup j-review-command-map "e") #'j-review-edit-story))
+      (j-review-notes-mode 1)
+      (unwind-protect
+          (progn
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+              (unwind-protect
+                  (progn
+                    (j-review-context-range)
+                    (funcall edit "pkg: first story\n\nWhy it exists.\n\n" t)
+                    (should (equal (funcall description) "pkg: first story\n\nWhy it exists.\n"))
+                    (should (string-match-p "Review notes\npkg: first story\n\nWhy it exists."
+                                            (j-review-test--context-text)))
+                    (j-review-edit-story)
+                    (with-current-buffer "*j-review story*"
+                      (should (equal (buffer-string) "pkg: first story\n\nWhy it exists.")))
+                    (j-review-story-cancel)
+                    (funcall edit "discarded" nil)
+                    (should (equal (funcall description) "pkg: first story\n\nWhy it exists.\n"))
+                    (funcall edit "  \n" t)
+                    (should-not (funcall description))
+                    (should-not (string-match-p "Review notes" (j-review-test--context-text))))
+                (j-review-end)))
+            ;; With no branch at the tip, the story is a note on the tip.
+            (j-review-test--git "checkout" "-q" "--detach" tip)
+            (j-review-test--git "branch" "-q" "-f" "main" base)
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base ".." tip) :checkout 'historical)
+              (unwind-protect
+                  (progn
+                    (funcall edit "pkg: note story" t)
+                    (should (equal (j-review-test--git "notes" "--ref=j-review-change" "show" tip)
+                                   "pkg: note story"))
+                    (funcall edit "" t)
+                    (should-not (equal 0 (car (j-review--git default-directory "notes"
+                                                             "--ref=j-review-change" "show" tip)))))
+                (j-review-end))))
+        (j-review-notes-mode -1)))))
+
 (ert-deftest j-review-test-frame-ownership-and-recovery ()
   (j-review-test--with-repo
     (j-review-test--commit "empty")

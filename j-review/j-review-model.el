@@ -19,7 +19,7 @@
   (signal 'j-review-error (list reason message)))
 
 (cl-defstruct (j-review--selection (:constructor j-review--make-selection))
-  root git-directory kind labels bases tip commits details)
+  root git-directory kind labels bases tip commits details start-branch)
 
 (cl-defstruct (j-review--commit (:constructor j-review--make-commit))
   id parent merge subject body files)
@@ -144,7 +144,14 @@ Use WORKTREE if the checkout root and Git directory have been resolved."
         (j-review--fail 'empty-range "The review range contains no commits"))
       (j-review--make-selection :root root :git-directory git-directory :kind kind
                                 :labels labels :bases bases :tip tip :commits (vconcat ids)
-                                :details (make-hash-table :test #'equal)))))
+                                :details (make-hash-table :test #'equal)
+                                :start-branch (j-review--current-branch root)))))
+
+(defun j-review--current-branch (root)
+  "Return the short name of the branch checked out in ROOT, or nil."
+  (pcase-let ((`(,status . ,output) (j-review--git root "symbolic-ref" "--quiet" "--short" "HEAD")))
+    (when (equal status 0)
+      (decode-coding-string (string-remove-suffix "\n" output) 'utf-8-unix))))
 
 (defun j-review--since-bases (root start tip)
   "Return the parents of START after checking it is TIP or its ancestor in ROOT.
@@ -388,7 +395,8 @@ backward.  Return nil at the boundary."
          :selection-labels (j-review--selection-labels selection)
          :base-ids (j-review--selection-bases selection)
          :tip-id (j-review--selection-tip selection)
-         :commit-ids (append (j-review--selection-commits selection) nil))
+         :commit-ids (append (j-review--selection-commits selection) nil)
+         :start-branch (j-review--selection-start-branch selection))
    (when (memq scope '(file commit))
      (list :commit-id (j-review--commit-id commit)
            :parent-id (j-review--commit-parent commit)))

@@ -340,7 +340,10 @@ choose a commit, range, branch, or resume command instead."
     ("c" "Commit" j-review-context-commit)
     ("r" "Range" j-review-context-range)
     ("R" "Refresh" j-review-refresh-context)
-    ("o" "Overview" j-review-overview)]
+    ("o" "Overview" j-review-overview)
+    ("e" "Edit story" j-review-edit-story :if (lambda () (fboundp 'j-review-edit-story)))
+    ("y" "Copy as Markdown" j-review-copy-context
+     :if (lambda () (fboundp 'j-review-copy-context)))]
    ["Review"
     ("a" "Amend" j-review-amend)
     ("h" "Hide" j-review-hide)
