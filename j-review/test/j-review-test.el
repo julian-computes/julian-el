@@ -273,6 +273,7 @@
     (j-review-test--commit "change")
     (save-window-excursion
       (let* ((hook-runs 0)
+             (global-visual-line-mode t)
              (emacs-lisp-mode-hook (list (lambda () (setq hook-runs (1+ hook-runs))))))
         (should (eq (plist-get (j-review-open :repository directory :commit "HEAD"
                                               :checkout 'historical)
@@ -283,6 +284,7 @@
             (with-selected-window window
               (should (eq major-mode 'emacs-lisp-mode))
               (should j-review-view-mode)
+              (should visual-line-mode)
               (should buffer-read-only)
               (should-not buffer-file-name)
               (should-not (buffer-modified-p))

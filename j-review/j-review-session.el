@@ -85,9 +85,12 @@ Use `j-review-mode' when no text or programming mode applies."
   (if (not (derived-mode-p 'prog-mode 'text-mode 'conf-mode))
       (j-review-mode)
     (j-review-view-mode 1)
-    ;; Delaying mode hooks also holds back `global-font-lock-mode'.
+    ;; Delaying mode hooks also holds back global modes, so apply the user's
+    ;; highlighting and line wrapping choices here.
     (when global-font-lock-mode
-      (font-lock-mode 1))))
+      (font-lock-mode 1))
+    (when (bound-and-true-p global-visual-line-mode)
+      (visual-line-mode 1))))
 
 (defun j-review--new-buffer (view label root text &optional path)
   "Create a read-only buffer for VIEW named with LABEL.
