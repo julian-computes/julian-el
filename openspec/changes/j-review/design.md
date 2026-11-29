@@ -10,27 +10,34 @@ Keep the review position independent of the active buffer and window configurati
 
 ## Decisions
 
-### Architecture and session state
+### Code sections and state
 
-| Component | Responsibility |
+Keep production code in one file, `j-review.el`. Group the functions by the work they do.
+
+| Section | Responsibility |
 | --- | --- |
-| Revision model | Resolve refs, enumerate commits and changed paths, load historical blobs, and identify native diff positions. |
-| Session controller | Own selection and position, route commands, enforce transition preconditions, and coordinate render and context refresh. |
-| Layout adapter | Use Ediff for side-by-side comparison and highlighting, manage review-owned buffers and windows, and attach existing visiting buffers when safe. |
-| Checkout and rewrite adapter | Query Git status, manage checkout and protected rewrite refs, delegate staging and conflict operations to Magit, and verify publication. |
-| Context registry | Build a scope-specific request, invoke ordered providers, and render their outputs and errors. |
+| Read committed changes | Resolve refs, list commits and changed files, and read historical file contents and committed hunks. |
+| Move through the review | Find the next or previous hunk, file, or commit from prepared revision data. |
+| Show the review | Own buffers and windows, display the header and context, highlight hunks through Ediff, and attach the visiting buffer once checkout and buffer checks pass. |
+| Switch the checkout | Check for local edits and unexpected Git state, switch to the reviewed commit, and restore the original checkout at the end. |
+| Amend and replay commits | Use Magit for staging and conflict resolution, protect the rewrite with recovery refs, and verify the result before updating the branch. Reuse checkout safety checks. |
+| Get review context | Build the request for the selected scope, call providers in order, and return their text or errors to the view for display. |
 
-Store the canonical checkout root and worktree-specific Git directory, entry kind and labels, resolved endpoints and exclusion bases, ordered commit IDs, expected HEAD and attachment, current commit/file/hunk, context scope, original checkout, owning frame, saved window configuration, and any in-flight rewrite state. Cache changed paths and historical buffers on demand for the session. Identify the checkout per worktree and keep ref sharing across worktrees in mind. Serialize transitions within a session and guard them during conflict resolution or recovery.
+Keep one registry entry per checkout, identified by the canonical root and worktree-specific Git directory. The session record holds the resolved selection, position, and context scope. The view holds the frame, saved window configuration, and owned buffers. A synchronized review also holds checkout state with the original and expected HEAD and attachment. An active rewrite has its own transaction record under checkout state. Historical reviews can run without checkout state. Load changed paths and historical buffers on demand.
 
-### Revision selection and positions
+Commands coordinate the steps directly. For example, `j-review-next-hunk` finds the destination, prepares the checkout if needed, records the new position after the checkout step succeeds, and refreshes the view. Keep the hunk identity in the committed data and let Ediff highlight it in the displayed buffers. Serialize checkout transitions for a session and guard them during conflict resolution or recovery. Verify shared branch refs across worktrees before publication.
+
+### Read committed changes
 
 Resolve and validate inputs before checkout changes. Enumerate explicit ranges as TIP minus reachability from BASE. Resolve branch review against all best merge bases and use them as exclusions. Materialize the commit list in reverse topological order and freeze it until the session updates it from a verified rewrite. Keep the input labels for display while using object IDs for lookups.
 
 Compare each commit against its first parent, using the empty tree at a root. Get changed entries from Git with rename detection and NUL-delimited path output. Model each entry with status, old and new paths, and both tree sides. Use deterministic changed-file ordering for both directions. Pass revisions and paths as arguments without shell interpolation. Use Git or Emacs diff facilities for hunk discovery and Ediff for visual presentation. The command position must match the highlighted hunk. Disable whitespace suppression in review comparisons.
 
+### Move through the review
+
 Each textual file contributes ordered hunks. A changed file with no displayable textual hunks contributes one file-level stop. Hunk movement treats these as a single ordered sequence across commits. File movement crosses commit boundaries when necessary, landing at the first hunk or file-level stop. Commit movement lands at the first changed file or a commit-level empty state. A movement at either endpoint reports the boundary and leaves the selection unchanged. Compute the destination before touching checkout or rendering changes.
 
-### Buffers and window management
+### Show the review
 
 Save the owning frame's current window configuration when showing the review. Display a header above the comparison, left and right panes side by side, and a bottom context window. Show the short commit ID, subject, commit index and total, old and new paths where relevant, and hunk index or status. Mark detached checkout, historical mode, dirty source, and rewrite pause in the layout. When the frame is too small to fit, report the layout constraint and keep the session resumable.
 
@@ -64,7 +71,7 @@ Provide a customization option for synchronization, initially enabled, and a per
 
 The v1 external workflow ends when the review opens and the caller receives the result. The user navigates, edits, amends, and ends the session through the Emacs commands. A stable external interface for navigation or session queries can be added later. Context provider registration and the rewrite hook remain public extension points.
 
-### Checkout lifecycle and safety
+### Switch the checkout
 
 1. Record the original symbolic branch or detached OID and check for ongoing Git operations. For synchronized entry, require a clean index, tracked worktree, unignored untracked set, and repository visiting buffers. When local edits block an interactive start, ask the user to open the requested revisions in historical mode or cancel. Noninteractive callers receive the blocker and can explicitly retry in historical mode. Preserve ignored infrastructure. Check for ignored paths that a target checkout would overwrite and use Git's no-overwrite behavior.
 2. Detach at the first review commit using a non-forced checkout. For cross-commit movement, check expected HEAD and attachment, Git operation state, affected buffers, and changes before switching. After switching, verify the target and update stale unmodified buffers through normal revert mechanisms before display. Never automatically revert modified buffers. Keep unresolved buffer conflicts visible and pause the transition.
@@ -73,7 +80,7 @@ The v1 external workflow ends when the review opens and the caller receives the 
 
 Historical reviews leave HEAD, branch refs, index, and worktree untouched. Starting or returning to a historical view should work with dirty source buffers. Use expected-head checks after Git commands as well as before them and retain the prior position when a safe transition fails. The local package does not need to fetch missing objects for a review. Report required objects that are unavailable locally.
 
-### Rewrite transaction
+### Amend and replay commits
 
 1. Resolve the explicit destination to a local branch. A branch review uses its named review branch as the proposed destination, with confirmation before rewriting. Commit and range reviews require branch selection. Verify the current review commit is on the destination's first-parent chain and that it and the replay suffix contain no merges. Reject a branch checked out in another worktree. Show the old tip, commit to amend, and successor count including commits outside the loaded range. Capture the expected destination tip at confirmation and recheck it before publication.
 2. Use Magit staging to select the amend contents. Preserve commit metadata according to Git amend semantics and honor local hooks. For an intermediate amend, require the remainder after staging to be safe for replay, including absence of unstaged changes to partly staged paths. For a tip amend, preserve unstaged work and recheck before any later checkout. Protect the original tip with a temporary ref before rewriting and protect the new amend as soon as it is created.
@@ -83,9 +90,9 @@ Historical reviews leave HEAD, branch refs, index, and worktree untouched. Start
 
 On abort, restore the prior review position when safe and keep the original branch tip and any completed amend recoverable. On crash, Git state and transaction recovery refs let the user inspect or continue recovery through Git or Magit. Print the ref names and actual state when handing off or reporting partial failure. Remove temporary refs after verified success and keep refs needed for aborted or failed transactions until the user explicitly cleans them up.
 
-### Extension contracts
+### Get review context
 
-Proposed API names are `j-review-register-context-provider`, `j-review-unregister-context-provider`, and `j-review-after-rewrite-hook`. A registration has a unique identifier, display heading, supported scopes, and a function. Define duplicate registration behavior explicitly in the API, with replacement in place as the proposed default.
+The proposed API names are `j-review-register-context-provider` and `j-review-unregister-context-provider`. A registration has a unique identifier, display heading, supported scopes, and a function. Define duplicate registration behavior explicitly in the API, with replacement in place as the proposed default.
 
 A provider receives a single read-only-by-contract request value with these fields. Pass values or fresh collections so provider code cannot mutate session state through them.
 
@@ -97,9 +104,11 @@ A provider receives a single read-only-by-contract request value with these fiel
 | `commit-id`, `parent-id` | Commit and File scopes. Parent is absent at the root. |
 | `old-path`, `new-path`, `change-kind` | File scope. Paths are repository-relative and a missing side is absent. |
 
-Return a string or nil. Treat empty strings as missing and display output as inert text. Run applicable providers synchronously in registration order on scope changes, relevant position changes, explicit refresh, and successful rewrite. File scope depends on the changed file, not the hunk. If no file is selected, leave file context empty. Display provider identity and a concise error for failures, then continue with the remaining providers. Context has its own read-only buffer and no dependency on provider storage or format.
+Providers return a string or nil. Treat empty strings as missing. Run applicable providers synchronously in registration order on scope changes, relevant position changes, explicit refresh, and successful rewrite. A file context stays current as the user moves between hunks of the same file. If no file is selected, leave file context empty. Collect each provider's heading and text or concise error, then continue with the remaining providers. The view displays these results as inert text in the read-only context buffer. Providers choose their own storage and format.
 
-Call each rewrite hook function with one event containing the canonical repository root, fully qualified destination branch ref, old tip, new tip, and ordered old-to-new commit-ID pairs from the amended commit through the branch tip. Report pairs based on the actual published history. Repeated successful amendments emit per-transaction mappings, and the session composes them for restoration. Isolate hook errors from publication and other handlers. A failed or aborted rewrite emits no success event.
+### Rewrite hook
+
+Call each function on `j-review-after-rewrite-hook` with one event containing the canonical repository root, fully qualified destination branch ref, old tip, new tip, and ordered old-to-new commit-ID pairs from the amended commit through the branch tip. Report pairs based on the actual published history. Repeated successful amendments emit per-transaction mappings, and the session composes them for restoration. Isolate hook errors from publication and other handlers. A failed or aborted rewrite emits no success event.
 
 ## Risks / Trade-offs
 
@@ -122,6 +131,6 @@ Use isolated fixtures and local Git configuration so tests never modify the deve
 
 ## Open Questions
 
-- **Ediff adapter.** Determine which supported buffer setup and window hooks provide stable window ownership and whitespace-sensitive comparison. Prove that changing files, hiding, or ending the review preserves the live visiting buffer and does not alter ordinary Ediff behavior. Decide how to map committed hunk anchors onto a dirty visiting buffer when lines shift.
+- **Ediff setup.** Determine which supported buffer setup and window hooks provide stable window ownership and whitespace-sensitive comparison. Prove that changing files, hiding, or ending the review preserves the live visiting buffer and ordinary Ediff behavior. Decide how to map committed hunk anchors onto a dirty visiting buffer when lines shift.
 - **Magit continuation and mapping.** Test how Magit signals continue and abort for the chosen rebase invocation. Compare Git's rewrite records with explicit replay bookkeeping. Prove that the mechanism captures every expected pair, distinguishes success from abort or skip, and coexists with repository hooks.
 - **Compatibility and defaults.** Establish minimum GNU Emacs, Git, and Magit versions from the integration prototypes. Check the proposed key bindings in stock Emacs and optional Doom/Evil configurations. Finalize API argument and result shapes and choose concrete recovery-ref naming and cleanup instructions before documenting the public release.
