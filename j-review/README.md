@@ -44,12 +44,32 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r a` | Amend the reviewed commit with staged edits |
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
+| `C-c r ?` | Choose an action from a menu |
 
-Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. They follow `global-font-lock-mode` and `global-visual-line-mode`, but not other global minor modes. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
+Movement commands take a count. `C-u 3 C-c r n` moves three hunks, and a negative count moves backward. A count that passes the start or end of the review stops at the last position. With `repeat-mode` on, `n`, `p`, `]`, `[`, `}`, and `{` keep moving after any movement key, without the prefix, until you press another key.
+
+Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. They follow `global-font-lock-mode` and `global-visual-line-mode`, but not other global minor modes. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. `j-review-dispatch` opens a menu with one key per action while a review is shown: `f`, `c`, and `r` for context, `R` to refresh it, `a` to amend, `h` to hide, `q` to end, and the movement keys, which keep the menu open. With no review shown, it offers the start commands of `M-x j-review`. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
 
 ```elisp
-(map! :leader :desc "Git revision review" "g j" #'j-review)
+(map! :leader :desc "Git revision review" "g j" #'j-review-dispatch)
 ```
+
+### Evil and Doom
+
+Load the optional `j-review-evil` library for Evil keys in review windows. It needs no particular load order relative to Evil:
+
+```elisp
+(require 'j-review-evil)
+```
+
+| Key in normal state | Action |
+| --- | --- |
+| `]d`, `[d` | Next or previous hunk |
+| `]f`, `[f` | Next or previous file |
+| `]r`, `[r` | Next or previous commit |
+| `q` | Hide the review, in read-only panes |
+
+The keys take a count, so `3]d` moves three hunks. They apply only in review windows, where `]d` and `]f` replace Doom's diff-hunk and next-file keys with their review counterparts. In a synchronized review, the live source pane gets the bracket keys but keeps `q` for recording macros, and other windows on that buffer keep their usual bindings.
 
 ## Synchronize the checkout
 
@@ -115,4 +135,4 @@ make -C j-review check PACKAGE_LINT_DIR=/path/to/package-lint
 
 The command runs Checkdoc, package-lint, and byte compilation with warnings treated as errors, followed by ERT. It uses a fresh `emacs -Q --batch` process. The lint script disables file and directory settings and loads only its declared dependencies. Use `EMACS=/path/to/emacs` and the same version of package-lint when comparing results across machines. Use `make -C j-review test` to run ERT on its own.
 
-For the rewrite tests, include Magit and its dependencies on the batch Emacs load path. Set `J_REVIEW_TEST_MAGIT=1` to also test conflict continuation, abort, skip, and a concurrent branch update through Magit. That test starts a private Emacs server socket for the fixture.
+For the rewrite tests, include Magit and its dependencies on the batch Emacs load path. Set `J_REVIEW_TEST_MAGIT=1` to also test conflict continuation, abort, skip, and a concurrent branch update through Magit. That test starts a private Emacs server socket for the fixture. The Evil key tests run when Evil and its `goto-chg` dependency are on the load path, and are skipped otherwise.

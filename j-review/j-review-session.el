@@ -71,6 +71,10 @@
 
 (add-to-list 'minor-mode-map-alist (cons 'j-review--source-window j-review--source-map))
 
+(defvar j-review--source-change-hook nil
+  "Hook run in a live source buffer after the review attaches or releases it.
+Key binding layers that cache a buffer's active keymaps use it to refresh.")
+
 (defun j-review--set-language-mode (file)
   "Select the major mode for FILE by its name in the current empty buffer.
 Mode hooks stay delayed, so tools meant for visiting buffers do not start.
@@ -118,6 +122,7 @@ non-nil, use the language mode for that file name relative to ROOT."
     (when (buffer-live-p source)
       (with-current-buffer source
         (kill-local-variable 'j-review--source-window)
+        (run-hooks 'j-review--source-change-hook)
         (remove-hook 'after-change-functions #'j-review--notice-live-edit t)))
     (when (buffer-live-p control)
       (j-review--preserve-source-settings
@@ -280,6 +285,7 @@ Use ROOT as the default directory of the context buffer."
     (when source
       (with-current-buffer source
         (setq-local j-review--source-window (j-review--view-right view))
+        (run-hooks 'j-review--source-change-hook)
         (add-hook 'after-change-functions #'j-review--notice-live-edit nil t)))
     (when bytes
       (cl-mapc (lambda (buffer path)
@@ -1217,18 +1223,37 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
                                 (j-review--file-at selection position))
       (j-review--show entry (selected-frame)))))
 
-(defun j-review--move (unit direction)
-  "Move by UNIT in DIRECTION and show the new review position.
+(defun j-review--walk (selection position unit direction count)
+  "Return the position COUNT UNITs from POSITION in SELECTION and the steps taken.
+DIRECTION is 1 for forward or -1 for backward.  Stop early at a
+boundary.  Return (DESTINATION . STEPS), with a nil DESTINATION when
+no step was possible."
+  (let ((steps 0)
+        (current position)
+        next)
+    (while (and (< steps count)
+                (setq next (j-review--destination selection current unit direction)))
+      (setq current next
+            steps (1+ steps)))
+    (cons (and (> steps 0) current) steps)))
+
+(defun j-review--move (unit direction &optional count)
+  "Move by COUNT UNITs in DIRECTION and show the new review position.
 UNIT is a commit, file, or hunk.  DIRECTION is 1 for forward or -1 for
-backward."
-  (let* ((frame (selected-frame))
+backward.  COUNT defaults to 1, and a negative COUNT reverses DIRECTION.
+Intermediate positions are not displayed."
+  (let* ((count (or count 1))
+         (direction (if (< count 0) (- direction) direction))
+         (count (max 1 (abs count)))
+         (frame (selected-frame))
          (entry (or (j-review--visible-entry frame)
                     (user-error "Resume the review before moving")))
          (session (j-review--entry-session entry))
          (selection (j-review--session-selection session))
          (position (j-review--session-position session))
          (checkout (j-review--entry-checkout entry))
-         (next (j-review--destination selection position unit direction)))
+         (walk (j-review--walk selection position unit direction count))
+         (next (car walk)))
     (when checkout
       (when (j-review--checkout-rewrite checkout)
         (user-error "Finish or abort the replay in Magit before moving"))
@@ -1240,7 +1265,8 @@ backward."
       (j-review--prepare-to-leave entry)
       (setq selection (j-review--session-selection session)
             position (j-review--session-position session)
-            next (j-review--destination selection position unit direction))
+            walk (j-review--walk selection position unit direction count)
+            next (car walk))
       (when (and next (/= (j-review--position-commit next) (j-review--position-commit position)))
         (j-review--switch checkout selection nil
                           (aref (j-review--selection-commits selection)
@@ -1250,7 +1276,10 @@ backward."
       (when checkout
         (setf (j-review--session-position session) next))
       (j-review--show entry frame next)
-      (setf (j-review--session-position session) next))))
+      (setf (j-review--session-position session) next)
+      (when (< (cdr walk) count)
+        (message "Moved %d of %d: no %s %s in this review" (cdr walk) count
+                 (if (> direction 0) "further" "earlier") unit)))))
 
 (provide 'j-review-session)
 ;;; j-review-session.el ends here
