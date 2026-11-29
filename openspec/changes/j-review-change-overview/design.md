@@ -26,7 +26,7 @@ Context lives in one buffer in the bottom window of the review layout. `j-review
 
 The viewer reads commit messages itself and renders them before provider output. Messages are Git data that j-review already reads. They aren't a context storage format, so the spec's zero-provider rule still holds. A built-in provider was the alternative. It can't make entries followable, because provider text loses its properties.
 
-Range context reads every body in one call, `git log --no-walk=unsorted --format=%H%x00%B%x00 <ids>`. Bodies are cached by commit ID in the session. A rewrite gives commits new IDs, so stale entries are simply never looked up again.
+The body comes from the `git show` call that already reads each commit's parents and subject. It is cached with the rest of the commit's details, so it costs no extra Git command. A rewrite gives commits new IDs, so stale entries are never looked up again.
 
 ### Range context layout
 
@@ -52,9 +52,9 @@ Split the transition part of `j-review--move` into `j-review--go (entry position
 
 ### The overview is a view flag
 
-The view gets an `overview` flag. `j-review-overview` toggles it and calls `j-review--show`. When the flag is set, `j-review--show` builds the layout as usual, renders range context into the context buffer, and then deletes the other windows. The session's context scope doesn't change. So turning the overview off shows the earlier scope again. `j-review--go`, hide, and end clear the flag. Rebuilding the layout on the way back reuses the existing code, at a small cost in redisplay.
+The view gets an `overview` flag. `j-review-overview` toggles it and calls `j-review--show`. When the flag is set, `j-review--show` builds the layout as usual. Then it renders range context into a new overview buffer and shows that buffer alone in the frame. The session's context scope doesn't change. So turning the overview off shows the earlier scope again. `j-review--go` and hide clear the flag. The layout's windows no longer show their buffers, so the next `j-review--show` rebuilds the layout with the existing code.
 
-Building a separate overview buffer was the alternative. It would need its own window bookkeeping for hide and resume.
+The overview needs its own buffer. When a file has hunks, the context pane is Ediff's control buffer. Rendering the overview there would put range context into the control buffer and hide the compared windows behind it. The overview buffer joins the view's owned buffers, so hide and end kill it.
 
 `j-review-evil.el` binds `o` in `j-review-mode-map` for normal and motion state, like `q`. Live source panes don't get it, because `o` opens a line there.
 

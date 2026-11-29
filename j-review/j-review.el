@@ -57,6 +57,7 @@ When nil, j-review uses the first of HEAD's upstream, `origin/HEAD',
   "f" #'j-review-context-file
   "c" #'j-review-context-commit
   "r" #'j-review-context-range
+  "o" #'j-review-overview
   "a" #'j-review-amend
   "h" #'j-review-hide
   "q" #'j-review-end
@@ -90,6 +91,12 @@ They take effect when `repeat-mode' is on."
          (keymap-set j-review--source-map key
                      `(menu-item "" ,j-review-command-map :filter j-review--source-prefix))
          (set-default symbol key)))
+
+(defvar-keymap j-review--context-map
+  :doc "Keymap for the buffers that show review context."
+  :parent j-review-mode-map
+  "TAB" #'forward-button
+  "<backtab>" #'backward-button)
 
 (define-derived-mode j-review-mode special-mode "j-review"
   "Major mode for read-only buffers owned by j-review.
@@ -332,7 +339,8 @@ choose a commit, range, branch, or resume command instead."
     ("f" "File" j-review-context-file)
     ("c" "Commit" j-review-context-commit)
     ("r" "Range" j-review-context-range)
-    ("R" "Refresh" j-review-refresh-context)]
+    ("R" "Refresh" j-review-refresh-context)
+    ("o" "Overview" j-review-overview)]
    ["Review"
     ("a" "Amend" j-review-amend)
     ("h" "Hide" j-review-hide)
@@ -421,6 +429,26 @@ With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
   "Show context for the current revision selection."
   (interactive)
   (j-review--set-context-scope 'range))
+
+(defun j-review-overview ()
+  "Show range context in the full frame, or return to the review layout.
+The overview lists every commit with its message and changed files.
+Follow a commit or a path to review it."
+  (interactive)
+  (let* ((entry (or (j-review--visible-entry (selected-frame))
+                    (user-error "Resume the review before showing the overview")))
+         (view (j-review--entry-view entry)))
+    (setf (j-review--view-overview view) (not (j-review--view-overview view)))
+    (j-review--show entry (selected-frame))))
+
+(defun j-review--follow (commit &optional file)
+  "Move the review to COMMIT, an index, or to FILE, an index in COMMIT."
+  (j-review--go (or (j-review--visible-entry (selected-frame))
+                    (user-error "Resume the review before moving"))
+                (lambda (selection _position)
+                  (if file
+                      (j-review--edge-of-file selection commit file)
+                    (j-review--edge-of-commit selection commit)))))
 
 (defun j-review-refresh-context ()
   "Run the providers again for the current context scope."

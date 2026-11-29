@@ -2,14 +2,14 @@
 
 ## 1. Show commit messages as context
 
-- [ ] 1.1 Read commit bodies in one `git log --no-walk=unsorted` call and cache them by ID in the session. Render the commit's subject and body above provider output in commit context. Verify with ERT in a temporary repository: commit context shows a multi-paragraph body, a subject-only commit shows no empty body, and output with one provider puts the message first. Run the existing context tests unchanged.
-- [ ] 1.2 Render the commit list after provider output in range context: ID, subject, indented body, and status-letter paths, in review order. Verify with ERT with zero providers, with a provider, and with a root commit and a rename. Update the README's context section.
+- [x] 1.1 Read commit bodies in one `git log --no-walk=unsorted` call and cache them by ID in the session. Render the commit's subject and body above provider output in commit context. Verify with ERT in a temporary repository: commit context shows a multi-paragraph body, a subject-only commit shows no empty body, and output with one provider puts the message first. Run the existing context tests unchanged.
+- [x] 1.2 Render the commit list after provider output in range context: ID, subject, indented body, and status-letter paths, in review order. Verify with ERT with zero providers, with a provider, and with a root commit and a rename. Update the README's context section.
 
 ## 2. Follow entries and show the overview
 
-- [ ] 2.1 Split the checkout transition out of `j-review--move` into `j-review--go`. Make commit IDs and paths in range context buttons that call it, and bind TAB and S-TAB in the context buffer. Verify with ERT that following a commit lands on its first reviewable position, following a path lands on that file, and a synchronized follow across commits changes HEAD once. Run the existing movement and counted-movement tests unchanged.
-- [ ] 2.2 Add the view's overview flag and `j-review-overview`, bound to `o` under the review prefix and shown in the dispatch menu. Verify with ERT that toggling twice restores the layout with the earlier scope and position, and that following an entry, a movement command, and hide then resume each return the layout. Document the command in the README key table.
-- [ ] 2.3 Bind `o` to `j-review-overview` in read-only review panes in `j-review-evil.el`. Verify with the Evil-gated ERT cases that `o` toggles from a historical pane and doesn't change the live source pane. Update the file's commentary and the README's Evil key list.
+- [x] 2.1 Split the checkout transition out of `j-review--move` into `j-review--go`. Make commit IDs and paths in range context buttons that call it, and bind TAB and S-TAB in the context buffer. Verify with ERT that following a commit lands on its first reviewable position, following a path lands on that file, and a synchronized follow across commits changes HEAD once. Run the existing movement and counted-movement tests unchanged.
+- [x] 2.2 Add the view's overview flag and `j-review-overview`, bound to `o` under the review prefix and shown in the dispatch menu. Verify with ERT that toggling twice restores the layout with the earlier scope and position, and that following an entry, a movement command, and hide then resume each return the layout. Document the command in the README key table.
+- [x] 2.3 Bind `o` to `j-review-overview` in read-only review panes in `j-review-evil.el`. Verify with the Evil-gated ERT cases that `o` toggles from a historical pane and doesn't change the live source pane. Update the file's commentary and the README's Evil key list.
 
 ## 3. Read and edit the change story
 

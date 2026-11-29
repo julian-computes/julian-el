@@ -656,6 +656,170 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                 (should (= (length requests) 5)))
             (j-review-end)))))))
 
+;; Return the context text shown for the visible review.
+(defun j-review-test--context-text ()
+  (with-current-buffer (window-buffer (j-review--view-context
+                                       (j-review--entry-view (j-review--visible-entry (selected-frame)))))
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+;; Push the button whose label is LABEL in the visible context or overview buffer.
+(defun j-review-test--push (buffer label)
+  (with-current-buffer buffer
+    (goto-char (point-min))
+    (let ((button (cl-loop for found = (next-button (point))
+                           while found
+                           when (equal (button-label found) label) return found
+                           do (goto-char (button-start found)))))
+      (should button)
+      (push-button (button-start button)))))
+
+(ert-deftest j-review-test-commit-messages-in-context ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (j-review-test--write "old" "rename me\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "two\n")
+      (rename-file "old" "new")
+      (j-review-test--git "add" "-A")
+      (j-review-test--git "commit" "-qm" "pkg: edit a and rename old"
+                          "-m" "First paragraph.\nSecond line." "-m" "Second paragraph.")
+      (j-review-test--write "b" "added\n")
+      (j-review-test--commit "pkg: add b")
+      (let ((first (j-review-test--git "rev-parse" "HEAD~1"))
+            (second (j-review-test--git "rev-parse" "HEAD"))
+            (j-review--context-providers nil)
+            (j-review--context-generation 0))
+        (j-review-register-context-provider 'extra "Extra" '(commit range) (lambda (_) "provided"))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (progn
+                (j-review-context-commit)
+                (should (string-match-p
+                         (concat "Commit context\n\npkg: edit a and rename old\n\n"
+                                 "First paragraph.\nSecond line.\n\nSecond paragraph.\n\nExtra\nprovided")
+                         (j-review-test--context-text)))
+                (j-review-next-commit)
+                (should (string-match-p "Commit context\n\npkg: add b\n\nExtra\nprovided"
+                                        (j-review-test--context-text)))
+                (j-review-context-range)
+                (let ((text (j-review-test--context-text)))
+                  (should (string-match-p "Extra\nprovided\n\nCommits\n\n" text))
+                  (should (< (string-search (substring first 0 10) text)
+                             (string-search (substring second 0 10) text))))
+                (j-review-unregister-context-provider 'extra)
+                (j-review-refresh-context)
+                (let ((text (j-review-test--context-text)))
+                  (should (string-match-p
+                           (concat "Range context\n\nCommits\n\n"
+                                   (substring first 0 10) "  pkg: edit a and rename old\n\n"
+                                   "  First paragraph.\n  Second line.\n\n  Second paragraph.\n\n"
+                                   "  M a\n  R old -> new\n\n"
+                                   (substring second 0 10) "  pkg: add b\n  A b\n")
+                           text))))
+            (j-review-end)))
+        (save-window-excursion
+          (j-review-open :repository directory :commit base :checkout 'historical)
+          (unwind-protect
+              (progn
+                (j-review-context-range)
+                (should (string-match-p "  base\n  A a\n  A old\n" (j-review-test--context-text))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-follow-range-entries ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "a\n")
+    (j-review-test--write "b" "b\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "a1\n")
+      (j-review-test--write "b" "b1\n")
+      (let ((first (j-review-test--commit "first")))
+        (j-review-test--write "a" "a2\n")
+        (let ((second (j-review-test--commit "second"))
+              (j-review--context-providers nil))
+          (save-window-excursion
+            (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+            (let* ((entry (j-review--visible-entry (selected-frame)))
+                   (session (j-review--entry-session entry))
+                   (context (lambda () (window-buffer (j-review--view-context (j-review--entry-view entry))))))
+              (unwind-protect
+                  (progn
+                    (j-review-context-range)
+                    (with-current-buffer (funcall context)
+                      (should (eq (keymap-lookup (current-local-map) "TAB") #'forward-button)))
+                    (j-review-test--push (funcall context) "b")
+                    (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                    (j-review-test--push (funcall context) (substring second 0 10))
+                    (should (equal (j-review--session-position session) (j-review--make-position 1 0 0))))
+                (j-review-end))))
+          (let ((switches 0))
+            (save-window-excursion
+              (j-review-open :repository directory :range (concat base "..HEAD"))
+              (let ((entry (j-review--visible-entry (selected-frame)))
+                    (switch (symbol-function 'j-review--switch)))
+                (unwind-protect
+                    (progn
+                      (should (equal (j-review--head default-directory) (cons nil first)))
+                      (j-review-context-range)
+                      (cl-letf (((symbol-function 'j-review--switch)
+                                 (lambda (&rest arguments) (setq switches (1+ switches))
+                                   (apply switch arguments))))
+                        (j-review-test--push (window-buffer (j-review--view-context (j-review--entry-view entry)))
+                                             (substring second 0 10)))
+                      (should (= switches 1))
+                      (should (equal (j-review--head default-directory) (cons nil second))))
+                  (j-review-end))))))))))
+
+(ert-deftest j-review-test-overview ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "a\n")
+    (j-review-test--write "b" "b\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "a1\n")
+      (j-review-test--write "b" "b1\n")
+      (j-review-test--commit "first")
+      (j-review-test--write "a" "a2\n")
+      (let ((second (j-review-test--commit "second"))
+            (j-review--context-providers nil))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (let* ((entry (j-review--visible-entry (selected-frame)))
+                 (session (j-review--entry-session entry))
+                 (view (j-review--entry-view entry)))
+            (unwind-protect
+                (progn
+                  (should (eq (keymap-lookup j-review-command-map "o") #'j-review-overview))
+                  (j-review-next-file)
+                  (j-review-context-commit)
+                  (j-review-overview)
+                  (should (= (length (window-list)) 1))
+                  (should (string-match-p "Range context\n\nCommits"
+                                          (with-current-buffer (window-buffer) (buffer-string))))
+                  (should (eq (j-review--session-context-scope session) 'commit))
+                  (j-review-overview)
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  (should (string-match-p "Commit context" (j-review-test--context-text)))
+                  ;; Moving from the overview returns the layout.
+                  (j-review-overview)
+                  (j-review-next-file)
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 1 0 0)))
+                  ;; Following an entry returns the layout.
+                  (j-review-overview)
+                  (j-review-test--push (window-buffer) "b")
+                  (should (j-review--view-windows-current-p view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  ;; Hiding from the overview resumes in the layout.
+                  (j-review-overview)
+                  (j-review-hide)
+                  (j-review-resume)
+                  (should (j-review--view-windows-current-p view))
+                  (should-not (j-review--view-overview view))
+                  (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
+                  (should (not (equal second base))))
+              (j-review-end))))))))
+
 (ert-deftest j-review-test-notes-mode-reads-summary-and-file-sections ()
   (j-review-test--with-repo
     (j-review-test--write "a" "one\n")
@@ -900,6 +1064,15 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                       (execute-kbd-macro (kbd "]r"))
                       (should (equal (j-review--session-position session) (j-review--make-position 1 0 0)))
                       (should buffer-read-only)
+                      (execute-kbd-macro (kbd "o"))
+                      (should (j-review--view-overview (j-review--entry-view
+                                                        (j-review--visible-entry (selected-frame)))))
+                      (should (= (length (window-list)) 1))
+                      (with-current-buffer (window-buffer)
+                        (evil-normal-state)
+                        (execute-kbd-macro (kbd "o")))
+                      (should (j-review--view-windows-current-p
+                               (j-review--entry-view (j-review--visible-entry (selected-frame)))))
                       (execute-kbd-macro (kbd "q"))
                       (should-not (j-review--visible-entry (selected-frame))))
                   (j-review-end))))
@@ -919,6 +1092,7 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                         (should (eq evil-state 'normal))
                         (should (eq (key-binding (kbd "]r")) #'j-review-next-commit))
                         (should-not (eq (key-binding (kbd "q")) #'j-review-hide))
+                        (should-not (eq (key-binding (kbd "o")) #'j-review-overview))
                         (execute-kbd-macro (kbd "]r"))
                         (should (equal (j-review--session-position session)
                                        (j-review--make-position 1 0 0))))

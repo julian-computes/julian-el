@@ -22,7 +22,7 @@
   root git-directory kind labels bases tip commits details)
 
 (cl-defstruct (j-review--commit (:constructor j-review--make-commit))
-  id parent merge subject files)
+  id parent merge subject body files)
 
 (cl-defstruct (j-review--file (:constructor j-review--make-file))
   kind old-path new-path old-mode new-mode old-id new-id comparison)
@@ -224,9 +224,9 @@ Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
          (cache (j-review--selection-details selection))
          (root (j-review--selection-root selection)))
     (or (gethash id cache)
-        (pcase-let* ((`(,parents ,subject)
+        (pcase-let* ((`(,parents ,subject ,body)
                       (split-string (j-review--git-read root "show" "-s" "--no-notes"
-                                                        "--format=%P%x00%s" id) "\0"))
+                                                        "--format=%P%x00%s%x00%b" id) "\0"))
                      (parent-ids (split-string parents " " t))
                      (parent (car parent-ids))
                      (arguments (if parent (list parent id) (list "--root" id)))
@@ -237,6 +237,7 @@ Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
                        :id id :parent parent :merge (not (null (cdr parent-ids)))
                        :subject (decode-coding-string (string-remove-suffix "\n" subject)
                                                       'utf-8-unix)
+                       :body (string-trim (decode-coding-string (or body "") 'utf-8-unix))
                        :files (j-review--parse-files raw))
                    cache)))))
 

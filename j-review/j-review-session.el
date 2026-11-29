@@ -15,6 +15,7 @@
 
 ;; Defined in j-review.el, which loads this file first.
 (defvar j-review-mode-map)
+(defvar j-review--context-map)
 (defvar j-review-after-rewrite-hook)
 (declare-function j-review-mode "j-review" ())
 (declare-function j-review-view-mode "j-review" (&optional arg))
@@ -28,7 +29,7 @@
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
   frame configuration buffers control header left right context window-buffers file
-  source source-tick dirty-source context-key context-results)
+  source source-tick dirty-source context-key context-results overview)
 
 (cl-defstruct (j-review--entry (:constructor j-review--make-entry))
   session view checkout)
@@ -471,7 +472,8 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
           (j-review--close-comparison view))
       (when (and (frame-live-p frame) (not deleting-frame))
         (set-window-configuration configuration t))
-      (setf (j-review--view-configuration view) nil))))
+      (setf (j-review--view-configuration view) nil
+            (j-review--view-overview view) nil))))
 
 (defun j-review--frame-deleted (frame)
   "Release the review layout owned by FRAME before it closes."
@@ -509,7 +511,9 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
               (condition-case failure
                   (j-review--require-expected-head checkout (j-review--session-selection session))
                 (j-review-error (message "%s" (nth 2 failure)))))
-            (j-review--update-view view entry (or position (j-review--session-position session))))
+            (j-review--update-view view entry (or position (j-review--session-position session)))
+            (when (j-review--view-overview view)
+              (j-review--show-overview view session)))
         (error
          (j-review--hide-view entry)
          (if (eq (car error-data) 'j-review-error)
@@ -1135,6 +1139,92 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
 
 ;;; Get review context
 
+;; The commands that buttons call are defined in j-review.el.
+(declare-function j-review--follow "j-review" (commit &optional file))
+
+
+(defun j-review--file-status-letter (file)
+  "Return a one-letter status for FILE, as `git diff --name-status' does."
+  (pcase (j-review--file-kind file)
+    ('added "A") ('deleted "D") ('renamed "R") ('copied "C") ('type-changed "T") (_ "M")))
+
+(defun j-review--file-label (file)
+  "Describe the path or paths of FILE for a list of changed files."
+  (let ((old (j-review--file-old-path file))
+        (new (j-review--file-new-path file)))
+    (if (and old new (not (equal old new)))
+        (format "%s -> %s" (j-review--label-path old) (j-review--label-path new))
+      (j-review--label-path (or new old)))))
+
+(defun j-review--insert-message (commit)
+  "Insert the subject and body of COMMIT."
+  (insert (propertize (j-review--commit-subject commit) 'face 'bold) "\n")
+  (let ((body (j-review--commit-body commit)))
+    (unless (string-empty-p body)
+      (insert "\n" body "\n")))
+  (insert "\n"))
+
+(defun j-review--insert-commit-list (selection)
+  "Insert every commit in SELECTION with its message and changed files.
+Commit IDs and paths are buttons that move the review there."
+  (insert (propertize "Commits" 'face 'bold) "\n\n")
+  (dotimes (index (length (j-review--selection-commits selection)))
+    (let* ((commit (j-review--commit-at selection index))
+           (id (j-review--commit-id commit))
+           (body (j-review--commit-body commit))
+           (files (j-review--commit-files commit)))
+      (insert-text-button (substring id 0 (min 10 (length id)))
+                          'action (lambda (_) (j-review--follow index))
+                          'follow-link t
+                          'help-echo "Review this commit")
+      (insert "  " (j-review--commit-subject commit) "\n")
+      (unless (string-empty-p body)
+        (insert "\n" (replace-regexp-in-string "^\\(.\\)" "  \\1" body) "\n\n"))
+      (if (= (length files) 0)
+          (insert "  No changed files\n")
+        (dotimes (file-index (length files))
+          (let ((file (aref files file-index)))
+            (insert "  " (j-review--file-status-letter file) " ")
+            (insert-text-button (j-review--file-label file)
+                                'action (lambda (_) (j-review--follow index file-index))
+                                'follow-link t
+                                'help-echo "Review this file")
+            (insert "\n"))))
+      (insert "\n"))))
+
+(defun j-review--insert-context (selection scope commit results)
+  "Insert context for SCOPE in SELECTION at COMMIT with provider RESULTS."
+  (insert (propertize (format "  %s context\n\n" (capitalize (symbol-name scope)))
+                      'face 'bold))
+  (when (eq scope 'commit)
+    (j-review--insert-message commit))
+  (dolist (result results)
+    (insert (propertize (car result) 'face 'bold) "\n" (string-trim-right (cdr result)) "\n\n"))
+  (pcase scope
+    ('range (j-review--insert-commit-list selection))
+    ('file (unless results (insert "No review context.")))))
+
+(defun j-review--show-overview (view session)
+  "Show range context for SESSION in VIEW in the full frame."
+  (let* ((selection (j-review--session-selection session))
+         (results (when j-review--context-providers
+                    (j-review--collect-context
+                     (j-review--context-request selection 'range nil nil))))
+         (buffer (j-review--new-buffer view "overview" (j-review--selection-root selection) "")))
+    (with-current-buffer buffer
+      (use-local-map j-review--context-map)
+      (setq-local header-line-format
+                  " Overview   Follow an entry, or run j-review-overview to return")
+      (let ((inhibit-read-only t))
+        (j-review--insert-context selection 'range nil results))
+      (goto-char (point-min))
+      (set-buffer-modified-p nil))
+    (let ((window (j-review--view-right view)))
+      (select-window window)
+      (delete-other-windows window)
+      (set-window-dedicated-p window nil)
+      (set-window-buffer window buffer))))
+
 (defun j-review--show-context (view session commit file)
   "Render context for SESSION in VIEW at COMMIT and FILE."
   (let* ((selection (j-review--session-selection session))
@@ -1152,12 +1242,8 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
       (when (or changed (not (equal key j-review--shown-context)))
         (let ((inhibit-read-only t))
           (erase-buffer)
-          (insert (propertize (format "  %s context\n\n" (capitalize (symbol-name scope)))
-                              'face 'bold))
-          (if-let* ((results (j-review--view-context-results view)))
-              (dolist (result results)
-                (insert (propertize (car result) 'face 'bold) "\n" (string-trim-right (cdr result)) "\n\n"))
-            (insert "No review context."))
+          (use-local-map j-review--context-map)
+          (j-review--insert-context selection scope commit (j-review--view-context-results view))
           (goto-char (point-min))
           (set-window-start window (point-min))
           (set-buffer-modified-p nil)
@@ -1249,23 +1335,18 @@ no step was possible."
             steps (1+ steps)))
     (cons (and (> steps 0) current) steps)))
 
-(defun j-review--move (unit direction &optional count)
-  "Move by COUNT UNITs in DIRECTION and show the new review position.
-UNIT is a commit, file, or hunk.  DIRECTION is 1 for forward or -1 for
-backward.  COUNT defaults to 1, and a negative COUNT reverses DIRECTION.
-Intermediate positions are not displayed."
-  (let* ((count (or count 1))
-         (direction (if (< count 0) (- direction) direction))
-         (count (max 1 (abs count)))
-         (frame (selected-frame))
-         (entry (or (j-review--visible-entry frame)
-                    (user-error "Resume the review before moving")))
+(defun j-review--go (entry destination)
+  "Move review ENTRY to the position DESTINATION returns and show it.
+DESTINATION takes the selection and the current position and returns a
+new position, or nil when there is none.  It may be called again after
+pending edits are amended, because an amend replaces commit IDs.
+Return the new position, or nil."
+  (let* ((frame (selected-frame))
          (session (j-review--entry-session entry))
          (selection (j-review--session-selection session))
          (position (j-review--session-position session))
          (checkout (j-review--entry-checkout entry))
-         (walk (j-review--walk selection position unit direction count))
-         (next (car walk)))
+         (next (funcall destination selection position)))
     (when checkout
       (when (j-review--checkout-rewrite checkout)
         (user-error "Finish or abort the replay in Magit before moving"))
@@ -1277,20 +1358,39 @@ Intermediate positions are not displayed."
       (j-review--prepare-to-leave entry)
       (setq selection (j-review--session-selection session)
             position (j-review--session-position session)
-            walk (j-review--walk selection position unit direction count)
-            next (car walk))
+            next (funcall destination selection position))
       (when (and next (/= (j-review--position-commit next) (j-review--position-commit position)))
         (j-review--switch checkout selection nil
                           (aref (j-review--selection-commits selection)
                                 (j-review--position-commit next)))))
-    (if (not next)
-        (message "No %s %s in this review" (if (> direction 0) "next" "previous") unit)
+    (when next
+      (when-let* ((view (j-review--entry-view entry)))
+        (setf (j-review--view-overview view) nil))
       (when checkout
         (setf (j-review--session-position session) next))
       (j-review--show entry frame next)
-      (setf (j-review--session-position session) next)
-      (when (< (cdr walk) count)
-        (message "Moved %d of %d: no %s %s in this review" (cdr walk) count
+      (setf (j-review--session-position session) next))
+    next))
+
+(defun j-review--move (unit direction &optional count)
+  "Move by COUNT UNITs in DIRECTION and show the new review position.
+UNIT is a commit, file, or hunk.  DIRECTION is 1 for forward or -1 for
+backward.  COUNT defaults to 1, and a negative COUNT reverses DIRECTION.
+Intermediate positions are not displayed."
+  (let* ((count (or count 1))
+         (direction (if (< count 0) (- direction) direction))
+         (count (max 1 (abs count)))
+         (entry (or (j-review--visible-entry (selected-frame))
+                    (user-error "Resume the review before moving")))
+         (steps 0))
+    (if (not (j-review--go entry
+                           (lambda (selection position)
+                             (let ((walk (j-review--walk selection position unit direction count)))
+                               (setq steps (cdr walk))
+                               (car walk)))))
+        (message "No %s %s in this review" (if (> direction 0) "next" "previous") unit)
+      (when (< steps count)
+        (message "Moved %d of %d: no %s %s in this review" steps count
                  (if (> direction 0) "further" "earlier") unit)))))
 
 (provide 'j-review-session)
