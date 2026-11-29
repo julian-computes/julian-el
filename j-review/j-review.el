@@ -47,13 +47,23 @@
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
   frame configuration buffers control header left right context window-buffers file
-  context-key context-results)
+  source source-tick dirty-source context-key context-results)
 
 (cl-defstruct (j-review--entry (:constructor j-review--make-entry))
   session view checkout)
 
+(cl-defstruct (j-review--checkout (:constructor j-review--make-checkout))
+  original expected paused rewrite)
+
+(cl-defstruct (j-review--rewrite (:constructor j-review--make-rewrite))
+  branch old-tip old-commit successors refs frame amended (phase 'preparing))
+
 (defvar j-review--entries (make-hash-table :test #'equal)
   "Review entries indexed by canonical worktree Git directory.")
+
+(defcustom j-review-synchronize-checkout t
+  "Whether a new review synchronizes the existing Git checkout by default."
+  :type 'boolean)
 
 (defvar j-review--context-providers nil
   "Providers keyed by identifier in registration order.")
@@ -80,6 +90,16 @@
       (set-buffer-multibyte nil)
       (let ((status (apply #'process-file "git" nil (list t nil) nil arguments)))
         (cons status (buffer-string))))))
+
+(defun j-review--git-write (directory &rest arguments)
+  "Run Git ARGUMENTS in DIRECTORY, reporting failure with Git's output."
+  (let ((default-directory directory)
+        (process-environment (copy-sequence process-environment)))
+    (setenv "GIT_NO_LAZY_FETCH" "1")
+    (setenv "GIT_TERMINAL_PROMPT" "0")
+    (with-temp-buffer
+      (let ((status (apply #'process-file "git" nil (list t t) nil arguments)))
+        (cons status (string-trim-right (buffer-string)))))))
 
 (defun j-review--git-read (directory &rest arguments)
   "Return the output of Git ARGUMENTS in DIRECTORY or report a blocker."
@@ -116,16 +136,17 @@
       (j-review--fail 'invalid-revision (format "Cannot resolve %S to a commit" revision)))
     (string-remove-suffix "\n" output)))
 
-(defun j-review--selection-for (repository commit range branch base)
+(defun j-review--selection-for (repository commit range branch base &optional worktree)
   "Resolve a committed selection in REPOSITORY.
-Supply COMMIT, RANGE, or BRANCH with BASE."
+Supply COMMIT, RANGE, or BRANCH with BASE.
+Use WORKTREE if the checkout root and Git directory have been resolved."
   (unless (and (= 1 (length (delq nil (list commit range branch))))
                (eq (not (null branch)) (not (null base)))
                (cl-every (lambda (value) (or (null value) (and (stringp value)
                                                               (not (string-empty-p value)))))
                          (list commit range branch base)))
     (j-review--fail 'invalid-selection "Specify a commit, a BASE..TIP range, or a branch and base"))
-  (pcase-let* ((`(,root . ,git-directory) (j-review--repository repository))
+  (pcase-let* ((`(,root . ,git-directory) (or worktree (j-review--repository repository)))
                (kind (cond (commit 'commit) (range 'range) (t 'branch)))
                (labels (pcase kind
                          ('commit (list commit))
@@ -227,8 +248,8 @@ Represent an absent side with an empty string."
               (j-review--git-read root "cat-file" "blob" (j-review--file-new-id file))
             ""))))
 
-(defun j-review--native-hunk-count (before after)
-  "Count the regions reported by `diff' between BEFORE and AFTER."
+(defun j-review--native-hunks (before after)
+  "Return the before and after line anchors from `diff' on BEFORE and AFTER."
   (let ((left (make-temp-file "j-review-before-"))
         right
         (coding-system-for-write 'no-conversion))
@@ -241,7 +262,17 @@ Represent an absent side with an empty string."
             (let ((status (call-process "diff" nil t nil left right)))
               (unless (memq status '(0 1))
                 (j-review--fail 'diff-error "diff could not compare the historical blobs")))
-            (how-many "^[0-9]+\\(,[0-9]+\\)?[acd][0-9]+" (point-min) (point-max))))
+            (goto-char (point-min))
+            (let (hunks)
+              (while (re-search-forward
+                      "^\\([0-9]+\\)\\(?:,[0-9]+\\)?\\([acd]\\)\\([0-9]+\\)" nil t)
+                (let ((left (string-to-number (match-string 1)))
+                      (right (string-to-number (match-string 3)))
+                      (kind (aref (match-string 2) 0)))
+                  (push (cons (+ left (if (= kind ?a) 1 0))
+                              (+ right (if (= kind ?d) 1 0)))
+                        hunks)))
+              (vconcat (nreverse hunks)))))
       (delete-file left)
       (when right (delete-file right)))))
 
@@ -255,13 +286,13 @@ Represent an absent side with an empty string."
                   (and (j-review--file-new-path file)
                        (not (j-review--regular-mode-p (j-review--file-new-mode file))))
                   (equal (j-review--file-old-id file) (j-review--file-new-id file)))
-              (j-review--make-comparison :kind 'metadata :hunks 0))
+              (j-review--make-comparison :kind 'metadata))
              (t
               (pcase-let ((`(,before . ,after) (j-review--file-bytes selection file)))
                 (if (or (string-search "\0" before) (string-search "\0" after))
-                    (j-review--make-comparison :kind 'binary :hunks 0)
+                    (j-review--make-comparison :kind 'binary)
                   (j-review--make-comparison
-                   :kind 'text :hunks (j-review--native-hunk-count before after)))))))))
+                   :kind 'text :hunks (j-review--native-hunks before after)))))))))
 
 ;;; Move through the review
 
@@ -270,8 +301,8 @@ Represent an absent side with an empty string."
 Use the last hunk when LAST is non-nil."
   (let* ((position (j-review--make-position commit file))
          (entry (j-review--file-at selection position))
-         (count (and entry (j-review--comparison-hunks
-                            (j-review--comparison-for selection entry)))))
+         (count (and entry (length (j-review--comparison-hunks
+                                    (j-review--comparison-for selection entry))))))
     (when (and count (> count 0))
       (setf (j-review--position-hunk position) (if last (1- count) 0)))
     position))
@@ -317,8 +348,8 @@ backward.  Return nil at the boundary."
       ('hunk
        (let* ((next (and hunk (+ hunk direction)))
               (entry (and next (j-review--file-at selection position))))
-         (if (and next (<= 0 next (1- (j-review--comparison-hunks
-                                       (j-review--comparison-for selection entry)))))
+         (if (and next (<= 0 next (1- (length (j-review--comparison-hunks
+                                               (j-review--comparison-for selection entry))))))
              (j-review--make-position commit file next)
            (j-review--neighbor-file selection position direction (< direction 0))))))))
 
@@ -335,12 +366,25 @@ backward.  Return nil at the boundary."
   "f" #'j-review-context-file
   "c" #'j-review-context-commit
   "r" #'j-review-context-range
+  "a" #'j-review-amend
   "h" #'j-review-hide
   "q" #'j-review-end)
 
 (defvar-keymap j-review-mode-map
   :doc "Keymap for read-only j-review buffers."
   :parent special-mode-map)
+
+(defvar-local j-review--source-window nil
+  "Review window that displays this visiting buffer.")
+
+(defvar-keymap j-review--source-map
+  :doc "Window-scoped review prefix for a visiting source buffer.")
+
+(defun j-review--source-prefix (map)
+  "Return MAP only when the selected window is this buffer's review window."
+  (when (eq (selected-window) j-review--source-window) map))
+
+(add-to-list 'minor-mode-map-alist (cons 'j-review--source-window j-review--source-map))
 
 (defcustom j-review-key-prefix "C-c r"
   "Key prefix for commands in the review windows."
@@ -349,8 +393,11 @@ backward.  Return nil at the boundary."
          (unless (key-valid-p key)
            (user-error "Invalid review key prefix: %s" key))
          (when (boundp symbol)
-           (keymap-unset j-review-mode-map (default-value symbol) t))
+           (keymap-unset j-review-mode-map (default-value symbol) t)
+           (keymap-unset j-review--source-map (default-value symbol) t))
          (keymap-set j-review-mode-map key j-review-command-map)
+         (keymap-set j-review--source-map key
+                     `(menu-item "" ,j-review-command-map :filter j-review--source-prefix))
          (set-default symbol key)))
 
 (define-derived-mode j-review-mode special-mode "j-review"
@@ -372,16 +419,24 @@ Set its default directory to ROOT and fill it with TEXT."
 
 (defun j-review--close-comparison (view)
   "Release the comparison and buffers owned by VIEW."
-  (let ((control (j-review--view-control view)))
+  (let ((control (j-review--view-control view))
+        (source (j-review--view-source view)))
+    (when (buffer-live-p source)
+      (with-current-buffer source
+        (kill-local-variable 'j-review--source-window)
+        (remove-hook 'after-change-functions #'j-review--notice-live-edit t)))
     (when (buffer-live-p control)
-      (with-current-buffer control
-        ;; Ediff's cleanup keeps both compared buffers and skips the quit prompt.
-        (let ((ediff-grab-mouse nil)
-              (ediff-keep-variants t)
-              (ediff-cleanup-hook nil)
-              (ediff-after-quit-hook-internal nil)
-              (ediff-quit-hook '(ediff-cleanup-mess)))
-          (ediff-really-quit nil)))))
+      (j-review--preserve-source-settings
+       source
+       (lambda ()
+         (with-current-buffer control
+           ;; Keep both compared buffers and skip Ediff's quit prompt.
+           (let ((ediff-grab-mouse nil)
+                 (ediff-keep-variants t)
+                 (ediff-cleanup-hook nil)
+                 (ediff-after-quit-hook-internal nil)
+                 (ediff-quit-hook '(ediff-cleanup-mess)))
+             (ediff-really-quit nil)))))))
   (dolist (buffer (j-review--view-buffers view))
     (when (buffer-live-p buffer)
       (kill-buffer buffer)))
@@ -392,7 +447,29 @@ Set its default directory to ROOT and fill it with TEXT."
         (j-review--view-right view) nil
         (j-review--view-context view) nil
         (j-review--view-window-buffers view) nil
+        (j-review--view-source view) nil
+        (j-review--view-source-tick view) nil
+        (j-review--view-dirty-source view) nil
         (j-review--view-file view) nil))
+
+(defun j-review--preserve-source-settings (source function)
+  "Call FUNCTION and retain SOURCE's editing flags and mode line settings."
+  (if (not (buffer-live-p source))
+      (funcall function)
+    (let ((modified (buffer-modified-p source))
+          (settings (with-current-buffer source
+                      (mapcar (lambda (variable)
+                                (list variable (local-variable-p variable) (symbol-value variable)))
+                              '(buffer-read-only mode-line-format mode-line-buffer-identification)))))
+      (unwind-protect
+          (funcall function)
+        (when (buffer-live-p source)
+          (with-current-buffer source
+            (dolist (setting settings)
+              (if (nth 1 setting)
+                  (set (make-local-variable (car setting)) (nth 2 setting))
+                (kill-local-variable (car setting))))
+            (set-buffer-modified-p modified)))))))
 
 (defun j-review--show-ediff (view left right)
   "Display the LEFT and RIGHT buffers using Ediff in VIEW."
@@ -412,14 +489,16 @@ Set its default directory to ROOT and fill it with TEXT."
           (list (lambda () (setf (j-review--view-control view) (current-buffer)))))
          (display-buffer-overriding-action
           '(display-buffer-in-direction (direction . bottom) (pop-up-frames . nil)))
-         (control (ediff-buffers left right)))
+         (source (j-review--view-source view))
+         (control (j-review--preserve-source-settings source
+                                                      (lambda () (ediff-buffers left right)))))
     (setf (j-review--view-control view) control)
     (with-current-buffer control
       (setf (j-review--view-left view) ediff-window-A
             (j-review--view-right view) ediff-window-B
             (j-review--view-context view) ediff-control-window)
       (use-local-map j-review-mode-map))
-    (dolist (buffer (list left right))
+    (dolist (buffer (delq source (list left right)))
       (with-current-buffer buffer
         (setq buffer-read-only t)))))
 
@@ -452,8 +531,41 @@ Use ROOT as the default directory of the context buffer."
       (format "%s\n\nMode   %s\nObject %s\n" (j-review--label-path path) mode id)
     "This side has no file.\n"))
 
-(defun j-review--show-file (view selection file comparison)
-  "Build the windows for FILE and COMPARISON in VIEW for SELECTION."
+(defun j-review--find-source (selection file comparison)
+  "Find a visiting buffer for FILE in SELECTION when COMPARISON permits it."
+  (when (and file (j-review--file-new-path file)
+             (j-review--regular-mode-p (j-review--file-new-mode file))
+             (not (eq (j-review--comparison-kind comparison) 'binary)))
+    (let* ((root (j-review--selection-root selection))
+           (path (expand-file-name (j-review--file-new-path file) root)))
+      (when (and (file-regular-p path) (not (file-symlink-p path))
+                 (file-in-directory-p path root)
+                 (or (eq (j-review--comparison-kind comparison) 'text)
+                     (not (string-search "\0" (j-review--git-read root "cat-file" "blob"
+                                                                  (j-review--file-new-id file))))))
+        (let* ((enable-local-variables :safe)
+               (enable-local-eval nil)
+               (buffer (or (find-buffer-visiting path) (find-file-noselect path))))
+          (with-current-buffer buffer
+            (unless (or (verify-visited-file-modtime buffer) (buffer-modified-p buffer))
+              (revert-buffer 'ignore-auto 'noconfirm 'preserve-modes)))
+          buffer)))))
+
+(defun j-review--source-dirty-p (source selection file)
+  "Return non-nil if SOURCE differs from the after side of FILE in SELECTION."
+  (and source
+       (let ((contents (j-review--git-read (j-review--selection-root selection)
+                                          "cat-file" "blob" (j-review--file-new-id file))))
+         (with-current-buffer source
+           (or (buffer-modified-p)
+               (not (equal (encode-coding-string
+                            (save-restriction (widen) (buffer-substring-no-properties
+                                                       (point-min) (point-max)))
+                            buffer-file-coding-system)
+                           contents)))))))
+
+(defun j-review--show-file (view selection file comparison source)
+  "Build the windows for FILE in VIEW from SELECTION, COMPARISON, and SOURCE."
   (let* ((root (j-review--selection-root selection))
          (kind (and comparison (j-review--comparison-kind comparison)))
          (bytes (when (eq kind 'text) (j-review--file-bytes selection file)))
@@ -468,13 +580,20 @@ Use ROOT as the default directory of the context buffer."
                                                     (j-review--file-new-id file))))
                  (t (cons "No changed files in this commit.\n" ""))))
          (left (j-review--new-buffer view "before" root (car texts)))
-         (right (j-review--new-buffer view "after" root (cdr texts))))
-    (if (and comparison (> (j-review--comparison-hunks comparison) 0))
+         (right (or source (j-review--new-buffer view "after" root (cdr texts)))))
+    (setf (j-review--view-source view) source
+          (j-review--view-source-tick view) (and source (buffer-chars-modified-tick source))
+          (j-review--view-dirty-source view) (j-review--source-dirty-p source selection file))
+    (if (and comparison (> (length (j-review--comparison-hunks comparison)) 0))
         (j-review--show-ediff view left right)
       (j-review--show-static view left right root))
+    (when source
+      (with-current-buffer source
+        (setq-local j-review--source-window (j-review--view-right view))
+        (add-hook 'after-change-functions #'j-review--notice-live-edit nil t)))
     (when bytes
       (cl-mapc (lambda (buffer path)
-                 (when path
+                 (when (and path (not (eq buffer source)))
                    (with-current-buffer buffer
                      (display-line-numbers-mode 1))))
                (list left right)
@@ -500,12 +619,17 @@ Use ROOT as the default directory of the context buffer."
           (list (window-buffer (j-review--view-header view))
                 left right (window-buffer (j-review--view-context view))))))
 
-(defun j-review--header (selection position commit file comparison)
+(defun j-review--header (selection position commit file comparison checkout view)
   "Format the review header for POSITION in SELECTION.
-Use details from COMMIT and the optional FILE and COMPARISON."
+Use COMMIT, FILE, COMPARISON, CHECKOUT, and VIEW for status details."
   (let ((id (j-review--commit-id commit))
         (hunk (j-review--position-hunk position)))
-    (format "\n   Historical   Commit %d/%d%s%s   %s%s\n   %s\n"
+    (format "\n   %s   Commit %d/%d%s%s   %s%s\n   %s\n"
+            (cond ((and checkout (j-review--checkout-rewrite checkout)) "Rewrite paused")
+                  ((and checkout (j-review--checkout-paused checkout)) "Checkout paused")
+                  ((j-review--view-dirty-source view) "Detached · Live edits")
+                  (checkout "Detached")
+                  (t "Historical"))
             (1+ (j-review--position-commit position))
             (length (j-review--selection-commits selection))
             (if (j-review--commit-merge commit) "  Merge" "")
@@ -514,13 +638,44 @@ Use details from COMMIT and the optional FILE and COMPARISON."
                         (length (j-review--commit-files commit)))
               "")
             (cond (hunk (format "Hunk %d/%d" (1+ hunk)
-                                (j-review--comparison-hunks comparison)))
+                                (length (j-review--comparison-hunks comparison))))
                   ((eq (and comparison (j-review--comparison-kind comparison)) 'binary)
                    "Binary")
                   (file "No text hunks")
                   (t "No changed files"))
             (if file (format "   %s" (capitalize (symbol-name (j-review--file-kind file)))) "")
             (concat (substring id 0 (min 10 (length id))) "  " (j-review--commit-subject commit)))))
+
+(defun j-review--draw-header (view selection position commit file comparison checkout)
+  "Draw the header in VIEW for SELECTION and POSITION.
+Use COMMIT, FILE, COMPARISON, and CHECKOUT for status details."
+  (with-current-buffer (window-buffer (j-review--view-header view))
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert (propertize (j-review--header selection position commit file comparison checkout view)
+                          'face 'bold))
+      (goto-char (point-min))
+      (set-buffer-modified-p nil))))
+
+(defun j-review--notice-live-edit (&rest _)
+  "Mark the current source comparison dirty after an edit."
+  (when-let* ((window j-review--source-window)
+              (entry (and (window-live-p window)
+                          (j-review--visible-entry (window-frame window))))
+              (checkout (j-review--entry-checkout entry))
+              (view (j-review--entry-view entry)))
+    (when (and (not (or (j-review--checkout-paused checkout)
+                        (j-review--checkout-rewrite checkout)
+                        (j-review--view-dirty-source view)))
+               (j-review--view-windows-current-p view))
+      (let* ((session (j-review--entry-session entry))
+             (selection (j-review--session-selection session))
+             (position (j-review--session-position session))
+             (commit (j-review--commit-at selection (j-review--position-commit position)))
+             (file (j-review--view-file view)))
+        (setf (j-review--view-dirty-source view) t)
+        (j-review--draw-header view selection position commit file
+                               (j-review--file-comparison file) checkout)))))
 
 (defun j-review--view-windows-current-p (view)
   "Return non-nil when VIEW's windows still show its buffers."
@@ -531,35 +686,69 @@ Use details from COMMIT and the optional FILE and COMPARISON."
                        (j-review--view-right view) (j-review--view-context view))
                  (j-review--view-window-buffers view))))
 
-(defun j-review--update-view (view session position)
-  "Show POSITION of SESSION in VIEW and highlight the current hunk."
-  (let* ((selection (j-review--session-selection session))
+(defun j-review--show-hunk (view comparison hunk)
+  "Highlight the committed HUNK of COMPARISON in VIEW."
+  (let ((control (j-review--view-control view)))
+    (with-current-buffer control
+      (if (j-review--view-source view)
+          (let* ((anchor (aref (j-review--comparison-hunks comparison) hunk))
+                 (live-region
+                  (cl-loop for index below ediff-number-of-differences
+                           for begin = (ediff-get-diff-posn 'A 'beg index)
+                           for end = (ediff-get-diff-posn 'A 'end index)
+                           when (with-current-buffer ediff-buffer-A
+                                  (<= (line-number-at-pos begin) (car anchor)
+                                      (line-number-at-pos (max begin (1- end)))))
+                           return index)))
+            ;; A live edit can remove the committed difference altogether.
+            (if live-region
+                (ediff-jump-to-difference (1+ live-region))
+              (ediff-jump-to-difference 0)
+              (cl-mapc (lambda (window line)
+                         (with-selected-window window
+                           (goto-char (point-min))
+                           (forward-line (1- line))
+                           (recenter)))
+                       (list (j-review--view-left view) (j-review--view-right view))
+                       (list (car anchor) (cdr anchor)))))
+        (unless (= ediff-number-of-differences (length (j-review--comparison-hunks comparison)))
+          (j-review--fail 'diff-error "Ediff and the committed comparison have different hunk counts"))
+        (ediff-jump-to-difference (1+ hunk))))))
+
+(defun j-review--update-view (view entry position)
+  "Show POSITION of ENTRY in VIEW and highlight the current hunk."
+  (let* ((session (j-review--entry-session entry))
+         (checkout (j-review--entry-checkout entry))
+         (selection (j-review--session-selection session))
          (commit (j-review--commit-at selection (j-review--position-commit position)))
          (file (j-review--file-at selection position))
          (comparison (and file (j-review--comparison-for selection file)))
-         (hunk (j-review--position-hunk position))
-         (header (j-review--header selection position commit file comparison)))
-    (unless (and (eq file (j-review--view-file view)) (j-review--view-windows-current-p view))
+         (source (when (and checkout
+                            (not (or (j-review--checkout-paused checkout)
+                                     (j-review--checkout-rewrite checkout)))
+                            (equal (j-review--checkout-expected checkout)
+                                   (cons nil (j-review--commit-id commit))))
+                   (j-review--find-source selection file comparison)))
+         (hunk (j-review--position-hunk position)))
+    (unless (and (eq file (j-review--view-file view))
+                 (eq source (j-review--view-source view))
+                 (equal (and source (buffer-chars-modified-tick source))
+                        (j-review--view-source-tick view))
+                 (j-review--view-windows-current-p view))
       (j-review--close-comparison view)
-      (j-review--show-file view selection file comparison))
+      (j-review--show-file view selection file comparison source))
     (when hunk
-      (with-current-buffer (j-review--view-control view)
-        (unless (= ediff-number-of-differences (j-review--comparison-hunks comparison))
-          (j-review--fail 'diff-error "Ediff and the committed comparison have different hunk counts"))
-        (ediff-jump-to-difference (1+ hunk))))
-    (with-current-buffer (window-buffer (j-review--view-header view))
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (propertize header 'face 'bold))
-        (goto-char (point-min))
-        (set-buffer-modified-p nil)))
+      (j-review--preserve-source-settings source
+                                          (lambda () (j-review--show-hunk view comparison hunk))))
+    (j-review--draw-header view selection position commit file comparison checkout)
     (cl-mapc
      (lambda (window side path)
-       (with-current-buffer (window-buffer window)
-         (setq-local header-line-format
-                     (string-replace "%" "%%"
-                                     (if file (format " %s   %s" side (j-review--label-path path))
-                                       side)))))
+       (unless (eq (window-buffer window) source)
+         (with-current-buffer (window-buffer window)
+           (setq-local header-line-format
+                       (string-replace "%" "%%"
+                                       (if file (format " %s   %s" side (j-review--label-path path))
+                                         side))))))
      (list (j-review--view-left view) (j-review--view-right view))
      '("Before" "After")
      (list (and file (j-review--file-old-path file)) (and file (j-review--file-new-path file))))
@@ -601,6 +790,7 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
   "Show review ENTRY in FRAME at POSITION or its saved position."
   (let* ((existing (j-review--entry-view entry))
          (session (j-review--entry-session entry))
+         (checkout (j-review--entry-checkout entry))
          (view (or existing (j-review--make-view)))
          (visible (j-review--visible-entry frame)))
     (when (and visible (not (eq visible entry)))
@@ -618,12 +808,640 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
       (unless (j-review--view-configuration view)
         (setf (j-review--view-configuration view) (current-window-configuration)))
       (condition-case error-data
-          (j-review--update-view view session (or position (j-review--session-position session)))
+          (progn
+            (when (and checkout (not (j-review--checkout-rewrite checkout)))
+              (condition-case failure
+                  (j-review--require-expected-head checkout (j-review--session-selection session))
+                (j-review-error (message "%s" (nth 2 failure)))))
+            (j-review--update-view view entry (or position (j-review--session-position session))))
         (error
          (j-review--hide-view entry)
          (if (eq (car error-data) 'j-review-error)
              (signal (car error-data) (cdr error-data))
            (j-review--fail 'display-error (error-message-string error-data))))))))
+
+;;; Switch the checkout
+
+(defun j-review--head (root)
+  "Return the symbolic branch and commit of HEAD in ROOT as a cons."
+  (pcase-let ((`(,status . ,ref) (j-review--git root "symbolic-ref" "--quiet" "HEAD")))
+    (unless (memq status '(0 1))
+      (j-review--fail 'git-error "Git could not determine how HEAD is attached"))
+    (cons (when (= status 0) (string-remove-suffix "\n" ref))
+          (j-review--resolve root "HEAD"))))
+
+(defun j-review--head-label (head)
+  "Describe HEAD, a cons of branch and object ID, for the user."
+  (format "%s at %s" (or (car head) "detached HEAD") (substring (cdr head) 0 10)))
+
+(defun j-review--ongoing-operation (selection)
+  "Return the name of any ongoing Git operation in SELECTION's checkout."
+  (let ((directory (j-review--selection-git-directory selection)))
+    (cl-find-if (lambda (name) (file-exists-p (expand-file-name name directory)))
+                '("rebase-merge" "rebase-apply" "sequencer" "MERGE_HEAD"
+                  "CHERRY_PICK_HEAD" "REVERT_HEAD" "BISECT_START"))))
+
+(defun j-review--checkout-status (root)
+  "Return staged, unstaged, and untracked status/path pairs in ROOT."
+  (mapcar (lambda (entry)
+            (cons (substring entry 0 2) (j-review--decode-path (substring entry 3))))
+          (split-string (j-review--git-read root "status" "--porcelain=v1" "-z"
+                                          "--no-renames" "--untracked-files=all"
+                                          "--ignore-submodules=none")
+                        "\0" t)))
+
+(defun j-review--visiting-buffers (root)
+  "Return local buffers visiting files in checkout ROOT."
+  (cl-remove-if-not
+   (lambda (buffer)
+     (let ((path (buffer-file-name buffer)))
+       (and path (not (file-remote-p path))
+            (or (string-prefix-p root (expand-file-name path))
+                (file-in-directory-p path root)))))
+   (buffer-list)))
+
+(defun j-review--require-clean-checkout (selection)
+  "Require a clean checkout and no ongoing Git operation for SELECTION."
+  (when-let* ((operation (j-review--ongoing-operation selection)))
+    (j-review--fail 'git-operation (format "A Git operation is in progress (%s)" operation)))
+  (let* ((root (j-review--selection-root selection))
+         (modified (cl-find-if #'buffer-modified-p (j-review--visiting-buffers root)))
+         (changes (unless modified (j-review--checkout-status root))))
+    (cond (modified
+           (j-review--fail 'dirty-checkout
+                           (format "Unsaved source buffer: %s" (buffer-name modified))))
+          (changes
+           (j-review--fail 'dirty-checkout
+                           (format "Checkout has local changes (%s %s)"
+                                   (caar changes) (j-review--label-path (cdar changes))))))))
+
+(defun j-review--refresh-visiting-buffers (root)
+  "Refresh stale, unmodified visiting buffers for existing files in ROOT."
+  (dolist (buffer (j-review--visiting-buffers root))
+    (with-current-buffer buffer
+      (when (and (file-regular-p buffer-file-name)
+                 (not (verify-visited-file-modtime buffer)))
+        (unless (buffer-modified-p)
+          (revert-buffer 'ignore-auto 'noconfirm 'preserve-modes))))))
+
+(defun j-review--require-expected-head (checkout selection)
+  "Require CHECKOUT's expected HEAD in SELECTION and pause on drift."
+  (let* ((root (j-review--selection-root selection))
+         (expected (j-review--checkout-expected checkout))
+         (actual (condition-case nil (j-review--head root)
+                   (j-review-error nil))))
+    (unless (equal actual expected)
+      (setf (j-review--checkout-paused checkout) 'external)
+      (j-review--fail 'checkout-moved
+                      (format "Expected %s, found %s.  Use j-review-resynchronize or end while keeping the checkout"
+                              (j-review--head-label expected)
+                              (if actual (j-review--head-label actual) "unavailable HEAD"))))))
+
+(defun j-review--check-review-head (entry)
+  "Require the expected checkout for ENTRY, updating visible status on drift."
+  (let* ((selection (j-review--session-selection (j-review--entry-session entry)))
+         (checkout (j-review--entry-checkout entry))
+         (view (j-review--entry-view entry)))
+    (condition-case failure
+        (j-review--require-expected-head checkout selection)
+      (j-review-error
+       (when (and view (j-review--view-configuration view))
+         (j-review--show entry (j-review--view-frame view)))
+       (signal (car failure) (cdr failure))))))
+
+(defun j-review--record-switch (checkout from target actual)
+  "Record ACTUAL after switching CHECKOUT from FROM to TARGET."
+  (cond ((equal actual target)
+         (setf (j-review--checkout-expected checkout) actual
+               (j-review--checkout-paused checkout) 'recovery))
+        ((not (equal actual from))
+         (setf (j-review--checkout-paused checkout) 'external))))
+
+(defun j-review--switch (checkout selection ref commit)
+  "Switch CHECKOUT in SELECTION to REF at COMMIT or detach at COMMIT."
+  (j-review--require-clean-checkout selection)
+  (j-review--require-expected-head checkout selection)
+  (let* ((root (j-review--selection-root selection))
+         (target (cons ref commit))
+         (previous (j-review--checkout-expected checkout)))
+    (unless (equal previous target)
+      (condition-case failure
+          (pcase-let* ((arguments (if ref
+                                      (list "--no-guess" "--" (string-remove-prefix "refs/heads/" ref))
+                                    (list "--detach" commit)))
+                       (`(,status . ,output)
+                        (apply #'j-review--git-write root "switch" "--quiet" "--no-overwrite-ignore"
+                               "--no-recurse-submodules" arguments))
+                       (actual (j-review--head root)))
+            (j-review--record-switch checkout previous target actual)
+            (unless (and (equal status 0) (equal actual target))
+              (j-review--fail 'checkout-failed
+                              (if (string-empty-p output) "Git did not reach the requested checkout"
+                                output))))
+        ((file-error j-review-error quit)
+         (let ((inhibit-quit t))
+           (j-review--record-switch checkout previous target (ignore-errors (j-review--head root))))
+         (signal (car failure) (cdr failure)))))
+    (condition-case failure
+        (j-review--refresh-visiting-buffers root)
+      ((error quit)
+       (setf (j-review--checkout-paused checkout) 'recovery)
+       (j-review--fail 'buffer-refresh-failed (error-message-string failure))))
+    (setf (j-review--checkout-paused checkout) nil)))
+
+(defun j-review--start-checkout (entry selection)
+  "Start synchronized review ENTRY of SELECTION and record its original HEAD."
+  (j-review--require-clean-checkout selection)
+  (let* ((head (j-review--head (j-review--selection-root selection)))
+         (checkout (j-review--make-checkout :original head :expected head))
+         (target (aref (j-review--selection-commits selection) 0)))
+    (setf (j-review--entry-checkout entry) checkout)
+    (j-review--switch checkout selection nil target)))
+
+(defun j-review--restore-checkout (checkout selection)
+  "Restore the original CHECKOUT in SELECTION."
+  (pcase-let* ((`(,ref . ,original) (j-review--checkout-original checkout))
+               (root (j-review--selection-root selection))
+               (target (if ref (j-review--resolve root ref) original)))
+    (j-review--switch checkout selection ref target)))
+
+(defun j-review--discard-changes (entry changes)
+  "Discard explicitly selected and confirmed CHANGES in ENTRY."
+  (let* ((selection (j-review--session-selection (j-review--entry-session entry)))
+         (root (j-review--selection-root selection))
+         (choices (mapcar (lambda (change)
+                            (cons (format "%s %s" (car change)
+                                          (string-replace "," "\\x2c"
+                                                          (j-review--label-path
+                                                           (string-replace "\\" "\\\\" (cdr change)))))
+                                  change))
+                          changes))
+         (labels (when choices
+                   (completing-read-multiple "Discard path(s), separated by commas: " choices nil t)))
+         (selected (mapcar (lambda (label) (cdr (assoc label choices))) labels)))
+    (unless selected (user-error "No paths selected for discard"))
+    (unless (yes-or-no-p (format "Selected paths:\n%s\nDiscard their staged and working changes? "
+                                 (mapconcat #'identity labels "\n")))
+      (user-error "Discard canceled"))
+    (j-review--check-review-head entry)
+    (when (j-review--ongoing-operation selection)
+      (user-error "Finish the active Git operation before discarding changes"))
+    (when (cl-some #'buffer-modified-p (j-review--visiting-buffers root))
+      (user-error "Resolve unsaved source buffers before discarding working files"))
+    (let ((current (j-review--checkout-status root))
+          tracked untracked)
+      (dolist (change selected)
+        (unless (member change current)
+          (user-error "Checkout changed after selecting paths to discard"))
+        (let* ((path (cdr change))
+               (file (expand-file-name path root)))
+          (when (and (file-directory-p file) (not (file-symlink-p file)))
+            (user-error "Use Magit to handle directory or submodule %s" (j-review--label-path path)))
+          (if (equal (car change) "??")
+              (let ((parent (file-name-as-directory (file-truename (file-name-directory file)))))
+                (unless (or (equal parent root)
+                            (file-in-directory-p parent root))
+                  (user-error "Untracked path is outside the checkout: %s" (j-review--label-path path)))
+                (push file untracked))
+            (when (and (= (aref (car change) 0) ?D)
+                       (or (file-exists-p file) (file-symlink-p file))
+                       (not (member (cons "??" path) selected)))
+              (user-error "Select the untracked replacement as well to restore %s"
+                          (j-review--label-path path)))
+            (push path tracked))))
+      (dolist (file untracked) (delete-file file))
+      (when tracked
+        (pcase-let ((`(,status . ,output)
+                     (apply #'j-review--git-write root "--literal-pathspecs" "restore" "--source=HEAD"
+                            "--staged" "--worktree" "--no-recurse-submodules" "--" tracked)))
+          (unless (equal status 0)
+            (j-review--fail 'discard-failed output))))
+      (j-review--refresh-visiting-buffers root))))
+
+(defun j-review--prepare-to-leave (entry)
+  "Resolve pending edits before moving or ending synchronized review ENTRY."
+  (let* ((checkout (j-review--entry-checkout entry))
+         (selection (j-review--session-selection (j-review--entry-session entry)))
+         (root (j-review--selection-root selection)))
+    (when (j-review--checkout-rewrite checkout)
+      (user-error "Finish or abort the replay in Magit before leaving this commit"))
+    (j-review--check-review-head entry)
+    (when (j-review--ongoing-operation selection)
+      (user-error "Finish the active Git operation before leaving this commit"))
+    (let ((changes (j-review--checkout-status root))
+          (unsaved (cl-some #'buffer-modified-p (j-review--visiting-buffers root))))
+      (when (or changes unsaved)
+        (pcase (completing-read "Pending edits: " '("Amend" "Discard" "Cancel") nil t nil nil "Cancel")
+          ("Amend"
+           (j-review--amend entry nil))
+          ("Discard"
+           (when unsaved (user-error "Resolve unsaved source buffers before discarding working files"))
+           (j-review--discard-changes entry changes))
+          (_ (user-error "Review movement canceled")))))
+    (when (j-review--checkout-rewrite checkout)
+      (user-error "Finish or abort the replay in Magit before leaving this commit"))
+    (when (j-review--checkout-paused checkout)
+      (user-error "Checkout is paused.  Use j-review-resynchronize to continue"))
+    (j-review--require-clean-checkout (j-review--session-selection (j-review--entry-session entry)))))
+
+;;; Amend and replay commits
+
+(declare-function magit-status-setup-buffer "ext:magit-status" (&optional directory))
+
+(defvar j-review-after-rewrite-hook nil
+  "Hook called with an event after a successful j-review branch update.
+The event includes the repository, branch, old and new tips, and mapping.")
+
+(defun j-review--ref-id (root ref)
+  "Return the commit ID of exact REF in ROOT, or nil if it is missing."
+  (pcase-let ((`(,status . ,output)
+               (j-review--git root "show-ref" "--verify" "--hash" ref)))
+    (when (equal status 0) (string-remove-suffix "\n" output))))
+
+(defun j-review--require-free-branch (root branch)
+  "Require that BRANCH in ROOT is free of checked-out worktrees."
+  (when (equal 0 (car (j-review--git root "symbolic-ref" "--quiet" branch)))
+    (j-review--fail 'ineligible-branch "Select a direct local branch ref"))
+  (let ((fields (split-string
+                 (j-review--git-read root "worktree" "list" "--porcelain" "-z")
+                 "\0" t)))
+    (when (member (concat "branch " branch) fields)
+      (j-review--fail 'branch-checked-out
+                      (format "%s is checked out in a worktree" branch)))))
+
+(defun j-review--destination-branch (selection explicit)
+  "Return the local destination ref for SELECTION, honoring EXPLICIT branch."
+  (let* ((root (j-review--selection-root selection))
+         (refs (split-string (j-review--git-read root "for-each-ref" "--format=%(refname)"
+                                                "refs/heads/")
+                             "\n" t))
+         (choices (mapcar (lambda (ref) (string-remove-prefix "refs/heads/" ref)) refs))
+         (proposed (when (eq (j-review--selection-kind selection) 'branch)
+                     (string-remove-prefix "refs/heads/" (cadr (j-review--selection-labels selection)))))
+         (name (or explicit
+                   (when choices
+                     (completing-read "Branch to rewrite: " choices nil t nil nil
+                                      (and (member proposed choices) proposed)))))
+         (ref (when (and name (not (string-empty-p name)))
+                (if (string-prefix-p "refs/heads/" name) name (concat "refs/heads/" name)))))
+    (unless (member ref refs)
+      (j-review--fail 'ineligible-branch "Select an existing local branch to rewrite"))
+    ref))
+
+(defun j-review--linear-successors (selection commit branch tip)
+  "Return the linear successors between COMMIT and TIP on BRANCH in SELECTION."
+  (let ((root (j-review--selection-root selection))
+        (id (j-review--commit-id commit)))
+    (j-review--require-free-branch root branch)
+    (when (j-review--commit-merge commit)
+      (j-review--fail 'ineligible-commit "Amend is unavailable for a merge commit"))
+    (let* ((rows (split-string (j-review--git-read root "rev-list" "--first-parent" "--parents"
+                                                  "--reverse" (concat id ".." tip))
+                               "\n" t))
+           (parent id)
+           successors)
+      (dolist (row rows)
+        (pcase (split-string row " " t)
+          ((and `(,next ,previous) (guard (equal previous parent)))
+           (push next successors)
+           (setq parent next))
+          (_ (j-review--fail 'ineligible-commit
+                             "The commit must be on a linear first-parent path to the branch tip"))))
+      (unless (equal parent tip)
+        (j-review--fail 'ineligible-commit
+                        "The commit is outside the branch's first-parent history"))
+      (nreverse successors))))
+
+(defun j-review--require-replay-remainder (root)
+  "Reject changes in ROOT that would obstruct replay after staging."
+  (when-let* ((change (cl-find-if (lambda (item) (not (= (aref (car item) 1) ?\s)))
+                                 (j-review--checkout-status root))))
+    (j-review--fail 'replay-dirty
+                    (format "Resolve unstaged or untracked changes before replay (%s)"
+                            (j-review--label-path (cdr change))))))
+
+(defun j-review--require-no-ignored-collisions (root commits)
+  "Reject ignored working paths that could be overwritten by COMMITS in ROOT."
+  (let ((ignored (mapcar (lambda (path) (string-remove-suffix "/" path))
+                         (split-string
+                          (j-review--git-read root "ls-files" "--others" "--ignored"
+                                              "--exclude-standard" "--directory" "-z")
+                          "\0" t))))
+    (when ignored
+      ;; Replay starts at the old tip, resets to the amend, then applies successors.
+      (let ((previous (car (last commits))))
+        (dolist (commit commits)
+          (dolist (tracked (split-string (j-review--git-read root "diff-tree" "--no-commit-id"
+                                                            "--no-renames" "--name-only" "-r" "-z"
+                                                            previous commit)
+                                         "\0" t))
+            (when-let* ((path (cl-find-if (lambda (item)
+                                          (or (equal item tracked)
+                                              (string-prefix-p (concat item "/") tracked)
+                                              (string-prefix-p (concat tracked "/") item)))
+                                        ignored)))
+              (j-review--fail 'ignored-collision
+                              (format "Replay could overwrite ignored path %s"
+                                      (j-review--label-path (j-review--decode-path path))))))
+          (setq previous commit))))))
+
+(defun j-review--set-ref (root ref id expected)
+  "In ROOT set REF to ID when its old value matches EXPECTED."
+  (pcase-let ((`(,status . ,output)
+               (j-review--git-write root "update-ref" "--no-deref" ref id expected)))
+    (unless (equal status 0)
+      (j-review--fail 'ref-update-failed (format "Could not update %s: %s" ref output)))))
+
+(defun j-review--delete-rewrite-refs (root prefix)
+  "Clean up the private refs below PREFIX in ROOT."
+  (dolist (row (split-string (j-review--git-read root "for-each-ref"
+                                                "--format=%(refname) %(objectname)" (concat prefix "/"))
+                             "\n" t))
+    (pcase-let* ((`(,ref ,id) (split-string row " " t))
+                 (`(,status . ,output) (j-review--git-write root "update-ref" "-d" ref id)))
+      (unless (equal status 0)
+        (message "Could not clean up %s: %s" ref output)))))
+
+(defun j-review--run-replay (root rewrite)
+  "Replay REWRITE's fixed sequence in ROOT and return Git's status and output."
+  (let ((plan (make-temp-file "j-review-replay-"))
+        (prefix (j-review--rewrite-refs rewrite))
+        (process-environment (copy-sequence process-environment)))
+    (unwind-protect
+        (progn
+          (with-temp-file plan
+            (dolist (id (j-review--rewrite-successors rewrite))
+              (insert (format "pick %s\nexec git update-ref %s/map/%s HEAD\n" id prefix id)))
+            (insert (format "exec git update-ref %s/candidate HEAD\n" prefix)))
+          (setenv "GIT_SEQUENCE_EDITOR" (concat "cp " (shell-quote-argument plan)))
+          (setenv "GIT_EDITOR" "true")
+          (j-review--git-write root "rebase" "--interactive" "--keep-empty" "--empty=keep"
+                              "--reapply-cherry-picks" "--no-update-refs" "--no-rebase-merges"
+                              "--no-autosquash" "--no-autostash" "--no-reschedule-failed-exec"
+                              "--onto" (j-review--rewrite-amended rewrite)
+                              (j-review--rewrite-old-commit rewrite)))
+      (delete-file plan))))
+
+(defun j-review--verified-mapping (root rewrite candidate)
+  "Verify CANDIDATE in ROOT and return REWRITE's full old-to-new mapping."
+  (let* ((amended (j-review--rewrite-amended rewrite))
+         (previous amended)
+         (mapping (list (cons (j-review--rewrite-old-commit rewrite) amended)))
+         (prefix (j-review--rewrite-refs rewrite)))
+    (unless (and candidate (equal (j-review--head root) (cons nil candidate)))
+      (j-review--fail 'unverified-replay "Replay did not finish at its recorded candidate"))
+    (dolist (old (j-review--rewrite-successors rewrite))
+      (let ((new (j-review--ref-id root (concat prefix "/map/" old))))
+        (unless (and new
+                     (not (equal new previous))
+                     (equal (split-string (j-review--git-read root "show" "-s" "--no-notes"
+                                                              "--format=%P" new) "[ \n]+" t)
+                            (list previous)))
+          (j-review--fail 'unverified-replay "A successor was skipped or the replay sequence changed"))
+        (push (cons old new) mapping)
+        (setq previous new)))
+    (unless (equal previous candidate)
+      (j-review--fail 'unverified-replay "Replay tip differs from the verified successor chain"))
+    (nreverse mapping)))
+
+(defun j-review--remap-selection (selection mapping)
+  "Return a copy of SELECTION updated using the old-to-new MAPPING."
+  (let ((updated (copy-j-review--selection selection))
+        (cache (copy-hash-table (j-review--selection-details selection))))
+    (dolist (pair mapping) (remhash (car pair) cache))
+    (setf (j-review--selection-tip updated)
+          (alist-get (j-review--selection-tip selection) mapping (j-review--selection-tip selection)
+                     nil #'equal)
+          (j-review--selection-bases updated)
+          (mapcar (lambda (id) (alist-get id mapping id nil #'equal)) (j-review--selection-bases selection))
+          (j-review--selection-commits updated)
+          (vconcat (mapcar (lambda (id) (alist-get id mapping id nil #'equal))
+                           (j-review--selection-commits selection)))
+          (j-review--selection-details updated) cache)
+    updated))
+
+(defun j-review--reanchor (previous updated position)
+  "Find POSITION from PREVIOUS in UPDATED.  Return (POSITION . FALLBACK)."
+  (let* ((index (j-review--position-commit position))
+         (old-file (j-review--file-at previous position))
+         (old-hunk (j-review--position-hunk position))
+         (files (j-review--commit-files (j-review--commit-at updated index))))
+    (if (zerop (length files))
+        (cons (j-review--make-position index) (and old-file t))
+      (let* ((old-path (and old-file (j-review--file-old-path old-file)))
+             (new-path (and old-file (j-review--file-new-path old-file)))
+             (matched (or (and new-path (cl-position new-path files :test #'equal
+                                                     :key #'j-review--file-new-path))
+                          (and old-path (cl-position old-path files :test #'equal
+                                                     :key #'j-review--file-old-path))))
+             (file-index (or matched (min (or (j-review--position-file position) 0)
+                                                 (1- (length files)))))
+             (next (j-review--edge-of-file updated index file-index))
+             (anchor (when (and matched old-hunk)
+                       (aref (j-review--comparison-hunks
+                              (j-review--comparison-for previous old-file)) old-hunk)))
+             (hunks (and anchor
+                         (j-review--comparison-hunks
+                          (j-review--comparison-for updated (aref files file-index))))))
+        (when (> (length hunks) 0)
+          (let ((best-distance most-positive-fixnum))
+            (cl-loop for candidate across hunks for hunk from 0
+                     for distance = (+ (abs (- (car candidate) (car anchor)))
+                                       (abs (- (cdr candidate) (cdr anchor))))
+                     when (< distance best-distance)
+                     do (setq best-distance distance)
+                     and do (setf (j-review--position-hunk next) hunk))))
+        (cons next
+              (or (not matched)
+                  (and anchor (or (null hunks) (zerop (length hunks))
+                                  (not (equal anchor (aref hunks (j-review--position-hunk next))))))))))))
+
+(defun j-review--notify-rewrite (root rewrite candidate mapping)
+  "Notify rewrite hooks about MAPPING and CANDIDATE from REWRITE in ROOT."
+  (let ((event (list :repository-root root :branch (j-review--rewrite-branch rewrite)
+                     :old-tip (j-review--rewrite-old-tip rewrite) :new-tip candidate
+                     :mapping (mapcar (lambda (pair)
+                                         (cons (copy-sequence (car pair)) (copy-sequence (cdr pair))))
+                                       mapping))))
+    (run-hook-wrapped 'j-review-after-rewrite-hook
+                      (lambda (function)
+                        (condition-case failure
+                            (funcall function (copy-tree event))
+                          (error (message "j-review rewrite hook failed: %s" (error-message-string failure))))
+                        nil))))
+
+(defun j-review--return-to-rewrite-view (entry rewrite)
+  "Restore ENTRY's layout on the frame recorded by REWRITE when possible."
+  (let ((frame (j-review--rewrite-frame rewrite)))
+    (when (and (frame-live-p frame)
+               (memq (j-review--visible-entry frame) (list nil entry)))
+      (j-review--show entry frame))))
+
+(defun j-review--publish-rewrite (entry rewrite candidate)
+  "Publish REWRITE at CANDIDATE and update review ENTRY once."
+  (let* ((session (j-review--entry-session entry))
+         (previous (j-review--session-selection session))
+         (checkout (j-review--entry-checkout entry))
+         (root (j-review--selection-root previous))
+         (branch (j-review--rewrite-branch rewrite))
+         (prefix (j-review--rewrite-refs rewrite))
+         (mapping (j-review--verified-mapping root rewrite candidate))
+         (updated (j-review--remap-selection previous mapping))
+         (anchor (j-review--reanchor previous updated (j-review--session-position session)))
+         (amended (j-review--rewrite-amended rewrite))
+         (original (j-review--checkout-original checkout)))
+    (j-review--require-free-branch root branch)
+    (unless (equal (j-review--head root) (cons nil candidate))
+      (j-review--fail 'checkout-moved "HEAD moved before replay publication"))
+    (j-review--set-ref root branch candidate (j-review--rewrite-old-tip rewrite))
+    (setf (j-review--session-selection session) updated
+          (j-review--session-position session) (car anchor)
+          (j-review--checkout-rewrite checkout) nil
+          (j-review--checkout-expected checkout) (cons nil candidate)
+          (j-review--checkout-paused checkout) 'recovery)
+    (when (not (car original))
+      (setf (j-review--checkout-original checkout)
+            (cons nil (alist-get (cdr original) mapping (cdr original) nil #'equal))))
+    (j-review--notify-rewrite root rewrite candidate mapping)
+    (condition-case failure
+        (progn
+          (if (equal amended candidate)
+              (progn
+                (j-review--require-expected-head checkout updated)
+                (setf (j-review--checkout-paused checkout) nil))
+            (j-review--switch checkout updated nil amended))
+          (j-review--return-to-rewrite-view entry rewrite)
+          (j-review--delete-rewrite-refs root prefix)
+          (if (cdr anchor)
+              (message "Updated %s and selected the closest remaining review position" branch)
+            (message "Updated %s" branch)))
+      (error
+       (setf (j-review--checkout-paused checkout) 'recovery)
+       (message "%s was updated.  Review restoration needs attention: %s.  Recovery refs: %s/"
+                branch (error-message-string failure) prefix)))))
+
+(defun j-review--finish-replay (entry)
+  "Reconcile ENTRY after Magit or Git finishes the replay."
+  (let* ((session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (checkout (j-review--entry-checkout entry))
+         (rewrite (and checkout (j-review--checkout-rewrite checkout)))
+         (root (j-review--selection-root selection)))
+    (when (and rewrite (eq (j-review--rewrite-phase rewrite) 'replaying)
+               (not (j-review--ongoing-operation selection)))
+      (setf (j-review--rewrite-phase rewrite) 'finishing)
+      (let ((prefix (j-review--rewrite-refs rewrite))
+            recorded head)
+        (condition-case failure
+            (progn
+              (setq recorded (j-review--ref-id root (concat prefix "/candidate"))
+                    head (j-review--head root))
+              (if (and (not recorded) (equal head (cons nil (j-review--rewrite-old-tip rewrite))))
+                  (progn
+                    (setf (j-review--checkout-rewrite checkout) nil
+                          (j-review--checkout-expected checkout) head
+                          (j-review--checkout-paused checkout) 'recovery)
+                    (j-review--switch checkout selection nil (j-review--rewrite-old-commit rewrite))
+                    (j-review--return-to-rewrite-view entry rewrite)
+                    (message "Replay aborted.  Recovery refs: %s/" prefix))
+                (j-review--publish-rewrite entry rewrite recorded)))
+          (error
+           (when (eq (j-review--checkout-rewrite checkout) rewrite)
+             (setf (j-review--checkout-rewrite checkout) nil
+                   (j-review--checkout-paused checkout) 'recovery)
+             (when (and recorded (equal head (cons nil recorded)))
+               (setf (j-review--checkout-expected checkout) head)))
+           (message "Review paused: %s.  Recovery refs: %s/" (error-message-string failure) prefix)))))))
+
+(defun j-review--after-magit-refresh ()
+  "Schedule a review update after Magit finishes a paused replay."
+  (maphash (lambda (_ entry)
+             (when-let* ((checkout (j-review--entry-checkout entry))
+                         (rewrite (j-review--checkout-rewrite checkout)))
+               (when (eq (j-review--rewrite-phase rewrite) 'replaying)
+                 (run-at-time 0 nil #'j-review--finish-replay entry))))
+           j-review--entries))
+
+(defun j-review--amend (entry branch)
+  "Amend the current commit in ENTRY and rewrite local BRANCH."
+  (let* ((checkout (or (j-review--entry-checkout entry)
+                       (user-error "Amend requires a synchronized review")))
+         (session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (root (j-review--selection-root selection))
+         (commit (j-review--commit-at selection
+                                      (j-review--position-commit (j-review--session-position session))))
+         (id (j-review--commit-id commit))
+         (view (j-review--entry-view entry)))
+    (when (or (j-review--checkout-rewrite checkout) (j-review--ongoing-operation selection))
+      (user-error "Finish or abort the active Git operation first"))
+    (j-review--check-review-head entry)
+    (unless (and (not (j-review--checkout-paused checkout))
+                 (equal (j-review--checkout-expected checkout) (cons nil id)))
+      (user-error "Resynchronize the checkout before amending"))
+    (when (cl-some #'buffer-modified-p (j-review--visiting-buffers root))
+      (user-error "Save or resolve unsaved source buffers before amending"))
+    (unless (and (require 'magit nil t) (require 'git-rebase nil t))
+      (user-error "Install Magit to stage edits and resolve replay conflicts"))
+    (let* ((ref (j-review--destination-branch selection branch))
+           (tip (or (j-review--ref-id root ref) (user-error "The selected branch disappeared")))
+           (successors (j-review--linear-successors selection commit ref tip))
+           (staged (j-review--git-read root "diff" "--cached" "--raw" "--no-abbrev" "-z" id))
+           (prefix (make-temp-name "refs/j-review/rewrite-"))
+           (zero (make-string (length id) ?0))
+           (rewrite (j-review--make-rewrite
+                     :branch ref :old-tip tip :old-commit id :successors successors
+                     :refs prefix :frame (or (and view (j-review--view-frame view)) (selected-frame)))))
+      (when (string-empty-p staged)
+        (magit-status-setup-buffer root)
+        (user-error "Stage the intended edits in Magit, then run j-review-amend again"))
+      (when successors
+        (j-review--require-replay-remainder root)
+        (j-review--require-no-ignored-collisions root (cons id successors)))
+      (unless (yes-or-no-p (format "Amend %s and replay %d successor(s) through %s at %s? "
+                                   (substring id 0 10) (length successors) ref (substring tip 0 10)))
+        (user-error "Amend canceled"))
+      (j-review--check-review-head entry)
+      (j-review--require-free-branch root ref)
+      (unless (and (equal tip (j-review--ref-id root ref))
+                   (equal staged (j-review--git-read root "diff" "--cached" "--raw" "--no-abbrev" "-z" id))
+                   (not (j-review--ongoing-operation selection))
+                   (not (cl-some #'buffer-modified-p (j-review--visiting-buffers root))))
+        (user-error "Review state or staged changes changed during confirmation"))
+      (when successors (j-review--require-replay-remainder root))
+      (j-review--set-ref root (concat prefix "/original") tip zero)
+      (setf (j-review--checkout-rewrite checkout) rewrite)
+      (condition-case failure
+          (pcase-let* ((`(,status . ,output)
+                        (j-review--git-write root "commit" "--amend" "--no-edit" "--allow-empty"))
+                       (head (j-review--head root)))
+            (unless (and (equal status 0) (null (car head)))
+              (j-review--fail 'amend-failed (if (string-empty-p output) "Git did not amend detached HEAD" output)))
+            (setf (j-review--rewrite-amended rewrite) (cdr head)
+                  (j-review--checkout-expected checkout) head)
+            (j-review--set-ref root (concat prefix "/amended") (cdr head) zero)
+            (if successors
+                (progn
+                  (j-review--require-no-ignored-collisions root (cons (cdr head) successors))
+                  (j-review--switch checkout selection nil tip)
+                  (setf (j-review--rewrite-phase rewrite) 'replaying)
+                  (add-hook 'magit-post-refresh-hook #'j-review--after-magit-refresh)
+                  (pcase-let ((`(,replay-status . ,replay-output) (j-review--run-replay root rewrite)))
+                    (cond ((j-review--ongoing-operation selection)
+                           (j-review--hide-view entry)
+                           (j-review--refresh-visiting-buffers root)
+                           (magit-status-setup-buffer root)
+                           (message "Replay paused.  Resolve or abort in Magit.  Recovery refs: %s/" prefix))
+                          ((equal replay-status 0) (j-review--finish-replay entry))
+                          (t (j-review--fail 'replay-failed replay-output)))))
+              (j-review--publish-rewrite entry rewrite (cdr head))))
+        ((error quit)
+         (unless (j-review--ongoing-operation selection)
+           (when (eq (j-review--checkout-rewrite checkout) rewrite)
+             (setf (j-review--checkout-rewrite checkout) nil
+                   (j-review--checkout-paused checkout) 'recovery)))
+         (j-review--fail 'rewrite-paused
+                         (format "%s.  Recovery refs: %s/" (error-message-string failure) prefix)))))))
 
 ;;; Get review context
 
@@ -718,42 +1536,58 @@ ID again replaces that provider in place."
 
 ;;; Commands
 
-(defun j-review--same-selection-p (left right)
-  "Return non-nil when LEFT and RIGHT identify the same review selection."
-  (and (eq (j-review--selection-kind left) (j-review--selection-kind right))
-       (equal (j-review--selection-labels left) (j-review--selection-labels right))
-       (equal (j-review--selection-commits left) (j-review--selection-commits right))
-       (equal (j-review--selection-bases left) (j-review--selection-bases right))))
+(defun j-review--same-request-p (selection commit range branch base)
+  "Match COMMIT, RANGE, or BRANCH with BASE to the frozen SELECTION inputs."
+  (let ((labels (j-review--selection-labels selection)))
+    (pcase (j-review--selection-kind selection)
+      ('commit (and (not (or range branch base)) (equal (list commit) labels)))
+      ('range (and (not (or commit branch base)) (equal range (string-join labels ".."))))
+      ('branch (and (not (or commit range)) (equal (list base branch) labels))))))
 
-(cl-defun j-review-open (&key repository commit range branch base (checkout 'historical) frame)
+(cl-defun j-review-open (&key repository commit range branch base
+                             (checkout (if j-review-synchronize-checkout 'synchronized 'historical))
+                             frame)
   "Open a review in FRAME for REPOSITORY and return a status plist.
 Supply COMMIT, RANGE, or BRANCH with BASE.  RANGE uses BASE..TIP syntax.
-CHECKOUT is `historical' in this build.  FRAME defaults to the selected frame.
+CHECKOUT is `synchronized' or `historical'.  Its default is controlled
+by `j-review-synchronize-checkout'.  FRAME defaults to the selected frame.
 The result status is `opened', `resumed', or `blocked'.  A blocker includes
 `:reason' and `:message'.  This entry point never prompts."
   (condition-case error-data
       (progn
         (unless (memq checkout '(historical synchronized))
           (j-review--fail 'invalid-checkout "Checkout mode must be historical or synchronized"))
-        (when (eq checkout 'synchronized)
-          (j-review--fail 'synchronization-unavailable "This build supports historical review only"))
         (let* ((target (or frame (selected-frame)))
-               (selection (j-review--selection-for repository commit range branch base))
-               (key (j-review--selection-git-directory selection))
+               (worktree (j-review--repository repository))
+               (key (cdr worktree))
                (existing (gethash key j-review--entries))
+               (selection (if existing
+                              (j-review--session-selection (j-review--entry-session existing))
+                            (j-review--selection-for repository commit range branch base worktree)))
                (entry (or existing (j-review--make-entry
                                     :session (j-review--make-session
                                               :selection selection
                                               :position (j-review--edge-of-commit selection 0))))))
           (unless (frame-live-p target)
             (j-review--fail 'invalid-frame "Select a live Emacs frame"))
-          (when (and existing (not (j-review--same-selection-p
-                                    selection (j-review--session-selection
-                                               (j-review--entry-session existing)))))
+          (when (and existing
+                     (or (not (j-review--same-request-p selection commit range branch base))
+                         (not (eq (eq checkout 'synchronized)
+                                  (not (null (j-review--entry-checkout existing)))))))
             (j-review--fail 'active-review "This checkout already has a different active review"))
           (when (and (j-review--visible-entry target)
                      (not (eq entry (j-review--visible-entry target))))
             (j-review--fail 'frame-in-use "This frame already shows another review"))
+          (when (and (not existing) (eq checkout 'synchronized))
+            (unless (j-review--frame-room-p target)
+              (j-review--fail 'frame-too-small "The frame is too small for the side-by-side review"))
+            (condition-case failure
+                (j-review--start-checkout entry selection)
+              ((j-review-error file-error quit)
+               (when (and (j-review--entry-checkout entry)
+                          (j-review--checkout-paused (j-review--entry-checkout entry)))
+                 (puthash key entry j-review--entries))
+               (signal (car failure) (cdr failure)))))
           (puthash key entry j-review--entries)
           (j-review--show entry target)
           (list :status (if existing 'resumed 'opened)
@@ -785,12 +1619,17 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
   "Open an interactive review with ARGUMENTS for `j-review-open'."
   (let ((result (apply #'j-review-open arguments)))
     (when (eq (plist-get result :status) 'blocked)
-      (if (and (eq (plist-get result :reason) 'active-review)
-               (y-or-n-p "A different review is active for this checkout.  Resume it? "))
-          (let* ((key (cdr (j-review--repository (plist-get arguments :repository))))
-                 (entry (gethash key j-review--entries)))
-            (j-review--resume-entry entry))
-        (user-error "%s" (plist-get result :message))))
+      (pcase (plist-get result :reason)
+        ('dirty-checkout
+         (if (y-or-n-p (format "%s.  Open a historical review? " (plist-get result :message)))
+             (setq result (j-review--command-open (plist-put arguments :checkout 'historical)))
+           (message "Review canceled")))
+        ('active-review
+         (when (y-or-n-p "A different review is active for this checkout.  Resume it? ")
+           (let* ((key (cdr (j-review--repository (plist-get arguments :repository))))
+                  (entry (gethash key j-review--entries)))
+             (j-review--resume-entry entry))))
+        (_ (user-error "%s" (plist-get result :message)))))
     result))
 
 (defun j-review--read-repository ()
@@ -823,6 +1662,7 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
 
 (defun j-review--resume-entry (entry)
   "Show ENTRY in its visible frame or the selected frame."
+  (j-review--finish-replay entry)
   (let* ((view (j-review--entry-view entry))
          (owner (and view (j-review--view-frame view)))
          (frame (if (and (frame-live-p owner) (eq entry (j-review--visible-entry owner)))
@@ -836,19 +1676,60 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
   (interactive)
   (j-review--resume-entry (j-review--choose-entry)))
 
+(defun j-review-amend (&optional branch)
+  "Amend the reviewed commit with staged edits on a local BRANCH."
+  (interactive)
+  (j-review--amend (j-review--choose-entry) branch))
+
 (defun j-review-hide ()
   "Hide the review and restore the previous window configuration."
   (interactive)
   (j-review--hide-view (or (j-review--visible-entry (selected-frame))
                            (user-error "This frame is not showing a review"))))
 
-(defun j-review-end ()
-  "End the current review and release the resources it owns."
-  (interactive)
+(defun j-review-end (&optional keep-checkout)
+  "End the current review and release the resources it owns.
+With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
+  (interactive "P")
   (let* ((entry (j-review--choose-entry))
-         (selection (j-review--session-selection (j-review--entry-session entry))))
+         (session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (checkout (j-review--entry-checkout entry)))
+    (when (and checkout (j-review--checkout-rewrite checkout))
+      (user-error "Finish or abort the replay in Magit before ending the review"))
+    (when (and checkout (not keep-checkout))
+      (condition-case failure
+          (progn
+            (j-review--prepare-to-leave entry)
+            (setq selection (j-review--session-selection session))
+            (j-review--restore-checkout checkout selection))
+        (j-review-error
+         (unless (and (eq (nth 1 failure) 'checkout-moved)
+                      (called-interactively-p 'interactive)
+                      (y-or-n-p "HEAD changed outside j-review.  End and keep the current checkout? "))
+           (signal (car failure) (cdr failure))))))
     (j-review--hide-view entry)
     (remhash (j-review--selection-git-directory selection) j-review--entries)))
+
+(defun j-review-resynchronize ()
+  "Return the checkout to the saved review commit when it is safe."
+  (interactive)
+  (let* ((entry (j-review--choose-entry))
+         (session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (position (j-review--session-position session))
+         (checkout (or (j-review--entry-checkout entry)
+                       (user-error "This is a historical review")))
+         (actual (j-review--head (j-review--selection-root selection)))
+         (target (aref (j-review--selection-commits selection) (j-review--position-commit position))))
+    (when (j-review--checkout-rewrite checkout)
+      (user-error "Finish or abort the replay in Magit before resynchronizing"))
+    (j-review--require-clean-checkout selection)
+    (when (y-or-n-p (format "Switch from %s to reviewed commit %s? "
+                           (j-review--head-label actual) (substring target 0 10)))
+      (setf (j-review--checkout-expected checkout) actual)
+      (j-review--switch checkout selection nil target)
+      (j-review--resume-entry entry))))
 
 (defun j-review--set-context-scope (scope &optional refresh)
   "Select context SCOPE in the current review or REFRESH the current scope."
@@ -895,13 +1776,32 @@ backward."
          (entry (or (j-review--visible-entry frame)
                     (user-error "Resume the review before moving")))
          (session (j-review--entry-session entry))
-         (next (j-review--destination (j-review--session-selection session)
-                                     (j-review--session-position session) unit direction)))
-    (if next
-        (progn
-          (j-review--show entry frame next)
-          (setf (j-review--session-position session) next))
-      (message "No %s %s in this review" (if (> direction 0) "next" "previous") unit))))
+         (selection (j-review--session-selection session))
+         (position (j-review--session-position session))
+         (checkout (j-review--entry-checkout entry))
+         (next (j-review--destination selection position unit direction)))
+    (when checkout
+      (when (j-review--checkout-rewrite checkout)
+        (user-error "Finish or abort the replay in Magit before moving"))
+      (j-review--check-review-head entry)
+      (when (j-review--checkout-paused checkout)
+        (user-error "Checkout is paused.  Use j-review-resynchronize to continue")))
+    (when (and checkout next (/= (j-review--position-commit next)
+                                  (j-review--position-commit position)))
+      (j-review--prepare-to-leave entry)
+      (setq selection (j-review--session-selection session)
+            position (j-review--session-position session)
+            next (j-review--destination selection position unit direction))
+      (when (and next (/= (j-review--position-commit next) (j-review--position-commit position)))
+        (j-review--switch checkout selection nil
+                          (aref (j-review--selection-commits selection)
+                                (j-review--position-commit next)))))
+    (if (not next)
+        (message "No %s %s in this review" (if (> direction 0) "next" "previous") unit)
+      (when checkout
+        (setf (j-review--session-position session) next))
+      (j-review--show entry frame next)
+      (setf (j-review--session-position session) next))))
 
 (defun j-review-next-hunk ()
   "Move to the next hunk or file-level stop."

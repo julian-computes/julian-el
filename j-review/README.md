@@ -1,6 +1,6 @@
 # j-review
 
-Review committed Git changes side by side in GNU Emacs 31.1 or later. The historical viewer uses local Git, Ediff, and the `diff` executable. It leaves the checkout alone. Synchronized review and history rewriting are planned separately. Rewriting will use Magit for staging and conflict resolution.
+Review committed Git changes side by side in GNU Emacs 31.1 or later. The viewer uses local Git, Ediff, and the `diff` executable. Synchronized review uses the existing Git checkout. Historical review leaves it alone.
 
 ## Open a review
 
@@ -19,11 +19,11 @@ emacsclient --eval -- '
 
 Pass `--socket-name NAME` before `--eval` to select a named server. The expression consumes the library path, repository path, and range as arguments. The running Emacs must be able to access those paths.
 
-`j-review-open` takes keyword arguments. Supply `:repository` and exactly one of `:commit`, `:range`, or `:branch` with `:base`. The optional `:frame` is a live Emacs frame and defaults to the selected frame. Checkout mode defaults to historical in this build.
+`j-review-open` takes keyword arguments. Supply `:repository` and exactly one of `:commit`, `:range`, or `:branch` with `:base`. The optional `:frame` is a live Emacs frame and defaults to the selected frame. Pass `:checkout 'historical` or `:checkout 'synchronized` to override `j-review-synchronize-checkout`, which starts enabled.
 
 - A new review returns a plist with `:status opened`, the canonical `:repository`, and `:commit-count`.
 - Repeating the same selection returns `:status resumed` at the existing position.
-- A blocked request returns `:status blocked`, a symbolic `:reason`, and a human-readable `:message`. The Lisp entry point completes without prompting. If a frame is too small, enlarge it and use `M-x j-review-resume`.
+- A blocked request returns `:status blocked`, a symbolic `:reason`, and a human-readable `:message`. The Lisp entry point completes without prompting. If the frame is too small, enlarge it and retry the request. Use `M-x j-review-resume` to restore an existing review layout.
 
 ## Move through the review
 
@@ -33,6 +33,7 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r ]`, `C-c r [` | Next or previous file |
 | `C-c r }`, `C-c r {` | Next or previous commit |
 | `C-c r f`, `C-c r c`, `C-c r r` | File, commit, or range context |
+| `C-c r a` | Amend the reviewed commit with staged edits |
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
 
@@ -41,6 +42,26 @@ Use `M-x j-review-resume` to return from ordinary source exploration. Historical
 ```elisp
 (map! :leader :desc "Git revision review" "g j" #'j-review)
 ```
+
+## Synchronize the checkout
+
+Synchronized review checks out the selected commit in detached HEAD and shows the ordinary editable source buffer on the right for regular text files. Hunk navigation stays anchored to the committed comparison and the header marks live edits. Hiding the layout leaves the checkout at the reviewed commit. Ending the review restores the original branch or detached commit.
+
+Start from a clean checkout, including saved source buffers. If local edits block an interactive start, choose historical review or cancel. The Lisp entry point returns a blocker and can be called again with historical mode selected explicitly. Git refuses to overwrite obstructing ignored files.
+
+Pending edits block checkout changes. Choose Amend, Discard, or Cancel. Discard asks you to select paths and confirm before restoring their staged and working copies or deleting selected untracked files. Resolve unsaved Emacs buffers separately. `M-x j-review-resynchronize` returns to the saved commit after external checkout movement if safe. Use a prefix argument with `M-x j-review-end` to end while keeping the current checkout.
+
+## Amend and replay commits
+
+Stage the intended edits in Magit and run `M-x j-review-amend`. Choose a local branch and confirm the commit and number of successors shown. The selected branch can extend past the review range. The reviewed commit and its successors through the branch tip must form a linear sequence on that branch's first-parent history.
+
+At the tip, Amend uses the index and preserves unstaged working changes. For an intermediate commit, resolve any unstaged or untracked work before replay. If Git stops at a conflict, resolve and stage it in Magit, then continue the rebase there. Aborting keeps the branch at its previous tip. A skipped successor or an unexpected change to the destination branch pauses publication. Use `M-x j-review-resume` to check the result when continuing or aborting from a shell.
+
+If a rewrite fails, the reported `refs/j-review/rewrite-…/` prefix identifies its recovery refs. List them with `git for-each-ref refs/j-review/`. The `original` ref identifies the prior branch tip, `amended` identifies the completed amend, and `candidate` identifies a completed replay awaiting verification or publication. Inspect them with `git show` and create a recovery branch from any commit you want to retain. Once you have finished recovery, remove obsolete refs individually with `git update-ref -d <ref> <expected-object-id>`.
+
+`j-review-after-rewrite-hook` receives one plist per published rewrite. It includes `:repository-root`, `:branch` as a fully qualified local ref, `:old-tip`, `:new-tip`, and `:mapping` as an ordered alist of old and new commit IDs. The mapping includes all replayed successors. Hook handlers run after the branch and logical review state have been updated.
+
+Checkout and rewrite checks were verified with Git 2.50.1 and Magit 4.7.1.
 
 ## Supply review context
 
@@ -70,3 +91,5 @@ make -C j-review check PACKAGE_LINT_DIR=/path/to/package-lint
 ```
 
 The command runs Checkdoc, package-lint, and byte compilation with warnings treated as errors, followed by ERT. It uses a fresh `emacs -Q --batch` process. The lint script disables file and directory settings and loads only its declared dependencies. Use `EMACS=/path/to/emacs` and the same version of package-lint when comparing results across machines. Use `make -C j-review test` to run ERT on its own.
+
+For the rewrite tests, include Magit and its dependencies on the batch Emacs load path. Set `J_REVIEW_TEST_MAGIT=1` to also test conflict continuation, abort, skip, and a concurrent branch update through Magit. That test starts a private Emacs server socket for the fixture.
