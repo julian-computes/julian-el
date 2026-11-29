@@ -16,10 +16,10 @@
 
 ## 3. Sidebar interaction and toggle
 
-- [ ] 3.1 Bind `RET`, `mouse-1`, `TAB`, `n`, and `p` in `j-review-sidebar-mode-map`. Selecting a file or commit row calls `j-review--follow`, selecting a directory or pressing `TAB` folds it, and `n` and `p` move by row. Verify with ERT tests that RET on a file in another commit shows that file's first stop, and that TAB folds and unfolds a commit and a directory.
-- [ ] 3.2 Verify with an ERT test that selecting a file in another commit with pending edits in a synchronized review goes through the same pending-edit prompt as commit movement.
-- [ ] 3.3 Add `j-review-toggle-sidebar`, bound to `s` in `j-review-command-map` and listed as `s` "Sidebar" in `j-review--actions`. It deletes or adds the sidebar window without rebuilding Ediff, keeps the selected window, and falls back to the after pane when the sidebar was selected. It reports when the frame is too narrow. Verify with ERT tests that toggling twice from the after pane keeps it selected, that the state persists across a file move, and that `j-review-sidebar` set to nil starts hidden.
-- [ ] 3.4 Bind `RET`, `<return>`, and `TAB` for `j-review-sidebar-mode-map` in normal and motion states in `j-review-evil.el`. Verify with an ERT test, skipped without Evil, that RET in normal state on a file row moves the review and that `q` hides it.
+- [x] 3.1 Bind `RET`, `mouse-1`, `TAB`, `n`, and `p` in `j-review-sidebar-mode-map`. Selecting a file or commit row calls `j-review--follow`, selecting a directory or pressing `TAB` folds it, and `n` and `p` move by row. Verify with ERT tests that RET on a file in another commit shows that file's first stop, and that TAB folds and unfolds a commit and a directory.
+- [x] 3.2 Verify with an ERT test that selecting a file in another commit with pending edits in a synchronized review goes through the same pending-edit prompt as commit movement.
+- [x] 3.3 Add `j-review-toggle-sidebar`, bound to `s` in `j-review-command-map` and listed as `s` "Sidebar" in `j-review--actions`. It deletes or adds the sidebar window without rebuilding Ediff, keeps the selected window, and falls back to the after pane when the sidebar was selected. It reports when the frame is too narrow. Verify with ERT tests that toggling twice from the after pane keeps it selected, that the state persists across a file move, and that `j-review-sidebar` set to nil starts hidden.
+- [x] 3.4 Bind `RET`, `<return>`, and `TAB` for `j-review-sidebar-mode-map` in normal and motion states in `j-review-evil.el`. Verify with an ERT test, skipped without Evil, that RET in normal state on a file row moves the review and that `q` hides it.
 
 ## 4. Row annotations and notes markers
 

@@ -68,6 +68,13 @@
     (j-review-evil--bind (car binding) (cdr binding)))
   (evil-define-key* '(normal motion) j-review-mode-map "q" #'j-review-hide)
   (evil-define-key* '(normal motion) j-review-mode-map "o" #'j-review-overview)
+  (evil-define-key* '(normal motion) j-review-sidebar-mode-map
+    (kbd "RET") #'j-review-sidebar-select
+    (kbd "<return>") #'j-review-sidebar-select
+    (kbd "TAB") #'j-review-sidebar-fold
+    (kbd "<tab>") #'j-review-sidebar-fold
+    "n" #'next-line
+    "p" #'previous-line)
   (setq j-review-evil--bound t)
   (j-review-evil--bind-libraries)
   (add-hook 'after-load-functions #'j-review-evil--bind-libraries)

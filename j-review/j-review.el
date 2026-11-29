@@ -70,6 +70,7 @@ When nil, j-review uses the first of HEAD's upstream, `origin/HEAD',
   "c" #'j-review-context-commit
   "r" #'j-review-context-range
   "o" #'j-review-overview
+  "s" #'j-review-toggle-sidebar
   "a" #'j-review-amend
   "h" #'j-review-hide
   "q" #'j-review-end
@@ -113,6 +114,17 @@ They take effect when `repeat-mode' is on."
 (define-derived-mode j-review-mode special-mode "j-review"
   "Major mode for read-only buffers owned by j-review.
 Use the review prefix to move, change context, hide, or end the review.")
+
+(defvar-keymap j-review-sidebar-mode-map
+  :doc "Keymap for the review's file tree sidebar."
+  :parent j-review-mode-map
+  "RET" #'j-review-sidebar-select
+  "<return>" #'j-review-sidebar-select
+  "TAB" #'j-review-sidebar-fold
+  "<tab>" #'j-review-sidebar-fold
+  "<mouse-1>" #'j-review-sidebar-click
+  "n" #'next-line
+  "p" #'previous-line)
 
 (define-derived-mode j-review-sidebar-mode j-review-mode "j-review sidebar"
   "Major mode for the review's file tree sidebar."
@@ -381,6 +393,7 @@ choose a commit, range, branch, or resume command instead."
     ("r" "Range" j-review-context-range)
     ("R" "Refresh" j-review-refresh-context)
     ("o" "Overview" j-review-overview)
+    ("s" "Sidebar" j-review-toggle-sidebar)
     ("e" "Edit story" j-review-edit-story :if (lambda () (fboundp 'j-review-edit-story)))
     ("y" "Copy as Markdown" j-review-copy-context
      :if (lambda () (fboundp 'j-review-copy-context)))]
@@ -496,6 +509,63 @@ Follow a commit or a path to review it."
                   (if file
                       (j-review--edge-of-file selection commit file)
                     (j-review--edge-of-commit selection commit)))))
+
+(defun j-review-sidebar-select ()
+  "Visit the commit or file at point, or fold or unfold a directory."
+  (interactive)
+  (let* ((node (get-text-property (point) 'j-review-sidebar-node))
+         (commit (plist-get node :commit)))
+    (pcase (plist-get node :kind)
+      ('commit (j-review--follow commit))
+      ('file (j-review--follow commit (plist-get node :file)))
+      ('dir (j-review-sidebar-fold)))))
+
+(defun j-review-sidebar-click (event)
+  "Select the sidebar row clicked by EVENT."
+  (interactive "e")
+  (let* ((position (event-end event))
+         (window (posn-window position))
+         (point (posn-point position)))
+    (when (and (windowp window) (integer-or-marker-p point))
+      (select-window window)
+      (goto-char point)
+      (j-review-sidebar-select))))
+
+(defun j-review-sidebar-fold ()
+  "Fold or unfold the commit or directory row at point."
+  (interactive)
+  (when-let* ((node (get-text-property (point) 'j-review-sidebar-node))
+              (key (plist-get node :fold))
+              (entry (j-review--visible-entry (selected-frame))))
+    (let* ((session (j-review--entry-session entry))
+           (state (j-review--session-sidebar session))
+           (folded (plist-get state :folded))
+           (opened (plist-get state :opened))
+           (line (line-number-at-pos)))
+      (if (or (gethash key folded)
+              (and (null (cdr key)) (not (gethash (car key) opened))))
+          (progn
+            (remhash key folded)
+            (when (null (cdr key)) (puthash (car key) t opened)))
+        (puthash key t folded))
+      (j-review--draw-sidebar (j-review--entry-view entry) session (j-review--session-position session))
+      (goto-char (point-min))
+      (forward-line (1- line)))))
+
+(defun j-review-toggle-sidebar ()
+  "Toggle the file tree sidebar for the visible review."
+  (interactive)
+  (let* ((entry (or (j-review--visible-entry (selected-frame))
+                    (user-error "Resume the review before toggling the sidebar")))
+         (session (j-review--entry-session entry))
+         (view (j-review--entry-view entry))
+         (state (j-review--session-sidebar session))
+         (shown (not (plist-get state :shown))))
+    (setf (plist-get state :shown) shown)
+    (j-review--sync-sidebar view session (j-review--session-position session))
+    (when (and shown (not (j-review--view-overview view))
+               (not (window-live-p (j-review--view-sidebar view))))
+      (message "Frame too narrow for the sidebar"))))
 
 (defun j-review-refresh-context ()
   "Run the providers again for the current context scope."
