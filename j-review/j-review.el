@@ -404,16 +404,45 @@ backward.  Return nil at the boundary."
   "Major mode for read-only buffers owned by j-review.
 Use the review prefix to move, change context, hide, or end the review.")
 
-(defun j-review--new-buffer (view label root text)
+(define-minor-mode j-review-view-mode
+  "Provide the review keys in a historical buffer with a language mode."
+  :lighter " j-review"
+  :keymap j-review-mode-map)
+
+(defun j-review--set-language-mode (file)
+  "Select the major mode for FILE by its name in the current empty buffer.
+Mode hooks stay delayed, so tools meant for visiting buffers do not start.
+Use `j-review-mode' when no text or programming mode applies."
+  (condition-case nil
+      (let ((buffer-file-name file)
+            (delay-mode-hooks t)
+            (enable-local-variables nil))
+        (set-auto-mode))
+    (error nil))
+  (kill-local-variable 'delayed-mode-hooks)
+  (if (not (derived-mode-p 'prog-mode 'text-mode 'conf-mode))
+      (j-review-mode)
+    (j-review-view-mode 1)
+    ;; Delaying mode hooks also holds back `global-font-lock-mode'.
+    (when global-font-lock-mode
+      (font-lock-mode 1))))
+
+(defun j-review--new-buffer (view label root text &optional path)
   "Create a read-only buffer for VIEW named with LABEL.
-Set its default directory to ROOT and fill it with TEXT."
+Set its default directory to ROOT and fill it with TEXT.  When PATH is
+non-nil, use the language mode for that file name relative to ROOT."
   (let ((buffer (generate-new-buffer (format "*j-review %s*" label))))
     (push buffer (j-review--view-buffers view))
     (with-current-buffer buffer
       (setq default-directory root)
-      (insert text)
+      (if path
+          (j-review--set-language-mode (expand-file-name path root))
+        (j-review-mode))
+      (let ((inhibit-read-only t))
+        (insert text))
       (goto-char (point-min))
-      (j-review-mode)
+      (setq buffer-read-only t)
+      (set-buffer-modified-p nil)
       (setq-local buffer-file-coding-system 'utf-8-unix))
     buffer))
 
@@ -579,8 +608,11 @@ Use ROOT as the default directory of the context buffer."
                                                     (j-review--file-new-mode file)
                                                     (j-review--file-new-id file))))
                  (t (cons "No changed files in this commit.\n" ""))))
-         (left (j-review--new-buffer view "before" root (car texts)))
-         (right (or source (j-review--new-buffer view "after" root (cdr texts)))))
+         (left (j-review--new-buffer view "before" root (car texts)
+                                     (and bytes (j-review--file-old-path file))))
+         (right (or source
+                    (j-review--new-buffer view "after" root (cdr texts)
+                                          (and bytes (j-review--file-new-path file))))))
     (setf (j-review--view-source view) source
           (j-review--view-source-tick view) (and source (buffer-chars-modified-tick source))
           (j-review--view-dirty-source view) (j-review--source-dirty-p source selection file))

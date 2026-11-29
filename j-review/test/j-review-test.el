@@ -263,6 +263,36 @@
           (kill-buffer live))
         (set-window-configuration original)))))
 
+(ert-deftest j-review-test-historical-language-mode ()
+  (j-review-test--with-repo
+    (j-review-test--write "source.el" ";; -*- mode: text -*-\n(defun one () 1)\n")
+    (j-review-test--commit "base")
+    (j-review-test--write "source.el" ";; -*- mode: text -*-\n(defun two () 2)\n")
+    (j-review-test--commit "change")
+    (save-window-excursion
+      (let* ((hook-runs 0)
+             (emacs-lisp-mode-hook (list (lambda () (setq hook-runs (1+ hook-runs))))))
+        (should (eq (plist-get (j-review-open :repository directory :commit "HEAD"
+                                              :checkout 'historical)
+                               :status)
+                    'opened))
+        (let ((view (j-review--entry-view (j-review--visible-entry (selected-frame)))))
+          (dolist (window (list (j-review--view-left view) (j-review--view-right view)))
+            (with-selected-window window
+              (should (eq major-mode 'emacs-lisp-mode))
+              (should j-review-view-mode)
+              (should buffer-read-only)
+              (should-not buffer-file-name)
+              (should-not (buffer-modified-p))
+              (should (eq (key-binding (kbd "C-c r n")) #'j-review-next-hunk))
+              (font-lock-ensure)
+              (goto-char (point-min))
+              (search-forward "defun")
+              (should (eq (get-text-property (match-beginning 0) 'face)
+                          'font-lock-keyword-face)))))
+        (should (= hook-runs 0))
+        (j-review-end)))))
+
 (ert-deftest j-review-test-small-frame-is-resumable ()
   (j-review-test--with-repo
     (j-review-test--commit "empty")

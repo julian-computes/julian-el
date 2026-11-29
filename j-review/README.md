@@ -37,7 +37,7 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
 
-Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes use the read-only `j-review-mode`. Press `C-h m` there to see its bindings. Customize `j-review-key-prefix` to change the review-local prefix. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
+Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes are read-only. Text files are highlighted with the major mode for their file name, without running that mode's hooks, and `j-review-view-mode` supplies the review keys. Other review panes use `j-review-mode`. Press `C-h m` in either to see the bindings. Customize `j-review-key-prefix` to change the review-local prefix. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
 
 ```elisp
 (map! :leader :desc "Git revision review" "g j" #'j-review)
