@@ -33,6 +33,16 @@
   "Whether a new review synchronizes the existing Git checkout by default."
   :type 'boolean)
 
+(defcustom j-review-default-base nil
+  "Revision that recent commits are listed against, or nil to detect one.
+When nil, j-review uses the first of HEAD's upstream, `origin/HEAD',
+`main', and `master' that resolves to a commit."
+  :type '(choice (const :tag "Detect" nil) (string :tag "Revision")))
+
+(defcustom j-review-recent-commit-limit 30
+  "Maximum number of commits that `j-review' offers to review."
+  :type 'natnum)
+
 ;;; Show the review
 
 (defvar-keymap j-review-command-map
@@ -121,6 +131,16 @@ CHECKOUT is `synchronized' or `historical'.  Its default is controlled
 by `j-review-synchronize-checkout'.  FRAME defaults to the selected frame.
 The result status is `opened', `resumed', or `blocked'.  A blocker includes
 `:reason' and `:message'.  This entry point never prompts."
+  (j-review--open :repository repository :commit commit :range range
+                  :branch branch :base base :checkout checkout :frame frame))
+
+(cl-defun j-review--open (&key repository commit range branch base since
+                               (checkout (if j-review-synchronize-checkout 'synchronized 'historical))
+                               frame)
+  "Open a review like `j-review-open', also accepting SINCE.
+SINCE is a start revision reviewed through HEAD, including itself.
+REPOSITORY, COMMIT, RANGE, BRANCH, BASE, CHECKOUT, and FRAME are as
+for `j-review-open'."
   (condition-case error-data
       (progn
         (unless (memq checkout '(historical synchronized))
@@ -129,9 +149,11 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
                (worktree (j-review--repository repository))
                (key (cdr worktree))
                (existing (gethash key j-review--entries))
+               (request (list :commit commit :range range :branch branch :base base
+                              :since since))
                (selection (if existing
                               (j-review--session-selection (j-review--entry-session existing))
-                            (j-review--selection-for repository commit range branch base worktree)))
+                            (j-review--selection-for repository request worktree)))
                (entry (or existing (j-review--make-entry
                                     :session (j-review--make-session
                                               :selection selection
@@ -139,7 +161,7 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
           (unless (frame-live-p target)
             (j-review--fail 'invalid-frame "Select a live Emacs frame"))
           (when (and existing
-                     (or (not (j-review--same-request-p selection commit range branch base))
+                     (or (not (j-review--same-request-p selection request))
                          (not (eq (eq checkout 'synchronized)
                                   (not (null (j-review--entry-checkout existing)))))))
             (j-review--fail 'active-review "This checkout already has a different active review"))
@@ -166,8 +188,8 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
                         :message (error-message-string error-data)))))
 
 (defun j-review--command-open (arguments)
-  "Open an interactive review with ARGUMENTS for `j-review-open'."
-  (let ((result (apply #'j-review-open arguments)))
+  "Open an interactive review with ARGUMENTS for `j-review--open'."
+  (let ((result (apply #'j-review--open arguments)))
     (when (eq (plist-get result :status) 'blocked)
       (pcase (plist-get result :reason)
         ('dirty-checkout
@@ -182,29 +204,107 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
         (_ (user-error "%s" (plist-get result :message)))))
     result))
 
+(defvar j-review--revision-history nil
+  "Minibuffer history of revisions entered in j-review prompts.")
+
+(defconst j-review--resume-candidate "Resume active review"
+  "Picker candidate that resumes the checkout's active review.")
+
+(defun j-review--commit-table (strings annotations)
+  "Return a completion table for STRINGS kept in order.
+ANNOTATIONS maps each candidate string to its annotation."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        `(metadata (category . j-review-commit)
+                   (display-sort-function . identity)
+                   (cycle-sort-function . identity)
+                   (annotation-function
+                    . ,(lambda (candidate)
+                         (when-let* ((annotation (gethash candidate annotations)))
+                           (concat "  " (propertize annotation 'face 'completions-annotations))))))
+      (complete-with-action action strings string predicate))))
+
+(defun j-review--read-revision (prompt entries &optional resume)
+  "Read a revision with PROMPT, completing from recent commit ENTRIES.
+ENTRIES are lists (ID SUBJECT AUTHOR RELATIVE-DATE).  When RESUME is
+non-nil, offer `j-review--resume-candidate' first and return `resume'
+if it is chosen.  Return a commit ID for a candidate, or the trimmed
+input otherwise.  The first candidate is the default."
+  (let* ((annotations (make-hash-table :test #'equal))
+         (choices (mapcar (pcase-lambda (`(,id ,subject ,author ,date))
+                            (let ((string (format "%s %s" (substring id 0 7) subject)))
+                              (puthash string (format "%s, %s" date author) annotations)
+                              (cons string id)))
+                          entries))
+         (strings (append (when resume (list j-review--resume-candidate)) (mapcar #'car choices)))
+         (input (string-trim
+                 (completing-read prompt (j-review--commit-table strings annotations) nil nil nil
+                                  'j-review--revision-history (car strings)))))
+    (cond ((and resume (equal input j-review--resume-candidate)) 'resume)
+          ((cdr (assoc input choices)))
+          ((string-empty-p input) (user-error "Specify a revision to review"))
+          (t input))))
+
+(defun j-review--recent-entries (root)
+  "Return recent commit entries for the checkout at ROOT."
+  (j-review--recent-commits root (j-review--default-base root j-review-default-base)
+                            j-review-recent-commit-limit))
+
+(defun j-review--local-branches (root)
+  "Return the names of local branches in the checkout at ROOT."
+  (split-string (decode-coding-string
+                 (j-review--git-read root "for-each-ref" "--format=%(refname:short)" "refs/heads")
+                 'utf-8)
+                "\n" t))
+
+(defun j-review--pick (repository)
+  "Choose a recent commit in REPOSITORY and review it through HEAD."
+  (pcase-let* ((`(,root . ,key) (j-review--repository repository))
+               (entries (j-review--recent-entries root))
+               (active (gethash key j-review--entries)))
+    (unless entries (user-error "No commits to review"))
+    (let ((choice (j-review--read-revision "Review from commit: " entries active)))
+      (cond ((eq choice 'resume) (j-review--resume-entry active))
+            ((string-match-p "\\.\\." choice)
+             (j-review--command-open (list :repository root :range choice)))
+            (t (j-review--command-open (list :repository root :since choice)))))))
+
 (defun j-review-commit (repository commit)
   "Review COMMIT from REPOSITORY."
-  (interactive (list (j-review--read-repository) (read-string "Commit: " nil nil "HEAD")))
+  (interactive (let ((root (j-review--current-repository)))
+                 (list root (j-review--read-revision
+                             "Commit: " (j-review--recent-entries
+                                         (car (j-review--repository root)))))))
   (j-review--command-open (list :repository repository :commit commit)))
 
 (defun j-review-range (repository range)
   "Review RANGE from REPOSITORY."
-  (interactive (list (j-review--read-repository) (read-string "Range (BASE..TIP): ")))
+  (interactive (list (j-review--current-repository) (read-string "Range (BASE..TIP): ")))
   (j-review--command-open (list :repository repository :range range)))
 
 (defun j-review-branch (repository branch base)
   "Review BRANCH against BASE from REPOSITORY."
-  (interactive (list (j-review--read-repository)
-                     (read-string "Branch: " nil nil "HEAD")
-                     (read-string "Base branch: " nil nil "main")))
+  (interactive
+   (let* ((root (car (j-review--repository (j-review--current-repository))))
+          (branches (j-review--local-branches root))
+          (default (or (j-review--default-base root j-review-default-base) "main")))
+     (list root
+           (completing-read "Branch: " branches nil nil nil 'j-review--revision-history "HEAD")
+           (completing-read (format-prompt "Base branch" default) branches nil nil nil
+                            'j-review--revision-history default))))
   (j-review--command-open (list :repository repository :branch branch :base base)))
 
-(defun j-review ()
-  "Choose a review command."
-  (interactive)
-  (let ((commands '(("Commit" . j-review-commit) ("Range" . j-review-range)
-                    ("Branch" . j-review-branch) ("Resume" . j-review-resume))))
-    (call-interactively (cdr (assoc (completing-read "Review: " commands nil t) commands)))))
+(defun j-review (&optional menu)
+  "Review recent commits in the current checkout.
+Choose a commit to review it and every later commit through HEAD, or
+enter a revision or a BASE..TIP range.  With prefix argument MENU,
+choose a commit, range, branch, or resume command instead."
+  (interactive "P")
+  (if menu
+      (let ((commands '(("Commit" . j-review-commit) ("Range" . j-review-range)
+                        ("Branch" . j-review-branch) ("Resume" . j-review-resume))))
+        (call-interactively (cdr (assoc (completing-read "Review: " commands nil t) commands))))
+    (j-review--pick (j-review--current-repository))))
 
 (defun j-review-resume ()
   "Resume an active review at its saved position."

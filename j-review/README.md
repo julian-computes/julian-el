@@ -11,7 +11,13 @@ j-review is split into `j-review.el`, its public interface, and the private `j-r
 (require 'j-review)
 ```
 
-Use `M-x j-review` to choose a commit, an explicit `BASE..TIP` range, or a branch and base. From the monorepo root, this example opens the last two commits in the running Emacs server:
+Run `M-x j-review` from a buffer in a Git checkout and pick a commit. j-review reviews that commit and every later commit through HEAD, oldest first. Press `RET` on the first entry to review only HEAD. If the current buffer isn't in a checkout, j-review asks for one.
+
+The list shows the branch's own commits: those on HEAD that the base doesn't have. j-review detects the base by trying HEAD's upstream, `origin/HEAD`, `main`, and `master` in that order. Set `j-review-default-base` to a revision to use it instead. If HEAD is detached or the branch has no commits of its own, the list shows HEAD's recent history. `j-review-recent-commit-limit` caps the list and defaults to 30. If this checkout already has an active review, **Resume active review** comes first in the list and is the default.
+
+You can also type text that isn't in the list. A revision such as `HEAD~40` is reviewed through HEAD, and a `BASE..TIP` range opens as typed. Run `C-u M-x j-review` to choose a commit, an explicit range, a branch and base, or an active review to resume. The branch prompts complete local branch names, and the base prompt defaults to the detected base, or to `main` if none is found.
+
+From the monorepo root, this example opens the last two commits in the running Emacs server:
 
 ```sh
 emacsclient --eval -- '
@@ -103,7 +109,7 @@ EOF
 
 Notes stay local unless you push the notes ref. Set `git config notes.rewriteRef refs/notes/j-review` to carry notes across `git commit --amend` and `git rebase`.
 
-All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, and `:commit-ids`. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
+All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, and `:commit-ids`. `:selection-kind` is `commit`, `range`, `branch`, or `since`. A `since` review starts at a chosen commit and continues through HEAD, including the chosen commit. Its labels are the start revision and `HEAD`, and its base IDs are the parents of the start commit, or none for a root commit. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 
 ## Development checks
 

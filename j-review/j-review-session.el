@@ -1159,13 +1159,19 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
 
 ;;; Commands
 
-(defun j-review--same-request-p (selection commit range branch base)
-  "Match COMMIT, RANGE, or BRANCH with BASE to the frozen SELECTION inputs."
-  (let ((labels (j-review--selection-labels selection)))
+(defun j-review--same-request-p (selection request)
+  "Match the REQUEST plist to the frozen SELECTION inputs."
+  (let ((labels (j-review--selection-labels selection))
+        (commit (plist-get request :commit))
+        (range (plist-get request :range))
+        (branch (plist-get request :branch))
+        (base (plist-get request :base))
+        (since (plist-get request :since)))
     (pcase (j-review--selection-kind selection)
-      ('commit (and (not (or range branch base)) (equal (list commit) labels)))
-      ('range (and (not (or commit branch base)) (equal range (string-join labels ".."))))
-      ('branch (and (not (or commit range)) (equal (list base branch) labels))))))
+      ('commit (and (not (or range branch base since)) (equal (list commit) labels)))
+      ('range (and (not (or commit branch base since)) (equal range (string-join labels ".."))))
+      ('branch (and (not (or commit range since)) (equal (list base branch) labels)))
+      ('since (and (not (or commit range branch base)) (equal (list since "HEAD") labels))))))
 
 (defun j-review--choose-entry ()
   "Choose the active review, prompting when several are possible."
@@ -1188,6 +1194,12 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
 (defun j-review--read-repository ()
   "Read a Git checkout directory from the minibuffer."
   (read-directory-name "Git checkout: " default-directory nil t))
+
+(defun j-review--current-repository ()
+  "Return the checkout root of `default-directory', or read a checkout."
+  (condition-case nil
+      (car (j-review--repository default-directory))
+    (j-review-error (j-review--read-repository))))
 
 (defun j-review--resume-entry (entry)
   "Show ENTRY in its visible frame or the selected frame."

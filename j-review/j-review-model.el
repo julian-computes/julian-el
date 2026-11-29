@@ -91,50 +91,109 @@
       (j-review--fail 'invalid-revision (format "Cannot resolve %S to a commit" revision)))
     (string-remove-suffix "\n" output)))
 
-(defun j-review--selection-for (repository commit range branch base &optional worktree)
-  "Resolve a committed selection in REPOSITORY.
-Supply COMMIT, RANGE, or BRANCH with BASE.
+(defun j-review--selection-for (repository request &optional worktree)
+  "Resolve a committed selection in REPOSITORY for REQUEST.
+REQUEST is a plist with exactly one of `:commit', `:range', `:branch'
+with `:base', or `:since'.  `:since' names a start revision reviewed
+through HEAD, including the start revision itself.
 Use WORKTREE if the checkout root and Git directory have been resolved."
-  (unless (and (= 1 (length (delq nil (list commit range branch))))
-               (eq (not (null branch)) (not (null base)))
-               (cl-every (lambda (value) (or (null value) (and (stringp value)
-                                                              (not (string-empty-p value)))))
-                         (list commit range branch base)))
-    (j-review--fail 'invalid-selection "Specify a commit, a BASE..TIP range, or a branch and base"))
-  (pcase-let* ((`(,root . ,git-directory) (or worktree (j-review--repository repository)))
-               (kind (cond (commit 'commit) (range 'range) (t 'branch)))
-               (labels (pcase kind
-                         ('commit (list commit))
-                         ('branch (list base branch))
-                         ('range
-                          (unless (string-match "\\`\\(.+?\\)\\.\\.\\(.+\\)\\'" range)
-                            (j-review--fail 'invalid-selection "Use BASE..TIP for an explicit range"))
-                          (let ((left (match-string 1 range))
-                                (right (match-string 2 range)))
-                            (when (or (string-suffix-p "." left) (string-prefix-p "." right))
+  (let ((commit (plist-get request :commit))
+        (range (plist-get request :range))
+        (branch (plist-get request :branch))
+        (base (plist-get request :base))
+        (since (plist-get request :since)))
+    (unless (and (= 1 (length (delq nil (list commit range branch since))))
+                 (eq (not (null branch)) (not (null base)))
+                 (cl-every (lambda (value) (or (null value) (and (stringp value)
+                                                                (not (string-empty-p value)))))
+                           (list commit range branch base since)))
+      (j-review--fail 'invalid-selection
+                      "Specify a commit, a BASE..TIP range, a branch and base, or a start commit"))
+    (pcase-let* ((`(,root . ,git-directory) (or worktree (j-review--repository repository)))
+                 (kind (cond (commit 'commit) (range 'range) (branch 'branch) (t 'since)))
+                 (labels (pcase kind
+                           ('commit (list commit))
+                           ('branch (list base branch))
+                           ('since (list since "HEAD"))
+                           ('range
+                            (unless (string-match "\\`\\(.+?\\)\\.\\.\\(.+\\)\\'" range)
                               (j-review--fail 'invalid-selection "Use BASE..TIP for an explicit range"))
-                            (list left right)))))
-               (tip (j-review--resolve root (car (last labels))))
-               (bases (pcase kind
-                        ('range (list (j-review--resolve root (car labels))))
-                        ('branch
-                         (let* ((base-id (j-review--resolve root base))
-                                (result (j-review--git root "merge-base" "--all" base-id tip)))
-                           (when (equal (car result) 1)
-                             (j-review--fail 'unrelated-branches "Branches have no common ancestor"))
-                           (unless (equal (car result) 0)
-                             (j-review--fail 'git-error "Git could not find a merge base"))
-                           (split-string (cdr result) "\n" t)))))
-               (ids (if commit (list tip)
-                      (split-string
-                       (apply #'j-review--git-read root "rev-list" "--topo-order" "--reverse"
-                              tip "--not" bases)
-                       "\n" t))))
-    (unless ids
-      (j-review--fail 'empty-range "The review range contains no commits"))
-    (j-review--make-selection :root root :git-directory git-directory :kind kind
-                              :labels labels :bases bases :tip tip :commits (vconcat ids)
-                              :details (make-hash-table :test #'equal))))
+                            (let ((left (match-string 1 range))
+                                  (right (match-string 2 range)))
+                              (when (or (string-suffix-p "." left) (string-prefix-p "." right))
+                                (j-review--fail 'invalid-selection "Use BASE..TIP for an explicit range"))
+                              (list left right)))))
+                 (tip (j-review--resolve root (car (last labels))))
+                 (bases (pcase kind
+                          ('range (list (j-review--resolve root (car labels))))
+                          ('branch
+                           (let* ((base-id (j-review--resolve root base))
+                                  (result (j-review--git root "merge-base" "--all" base-id tip)))
+                             (when (equal (car result) 1)
+                               (j-review--fail 'unrelated-branches "Branches have no common ancestor"))
+                             (unless (equal (car result) 0)
+                               (j-review--fail 'git-error "Git could not find a merge base"))
+                             (split-string (cdr result) "\n" t)))
+                          ('since (j-review--since-bases root (j-review--resolve root since) tip))))
+                 (ids (if commit (list tip)
+                        (split-string
+                         (apply #'j-review--git-read root "rev-list" "--topo-order" "--reverse"
+                                tip "--not" bases)
+                         "\n" t))))
+      (unless ids
+        (j-review--fail 'empty-range "The review range contains no commits"))
+      (j-review--make-selection :root root :git-directory git-directory :kind kind
+                                :labels labels :bases bases :tip tip :commits (vconcat ids)
+                                :details (make-hash-table :test #'equal)))))
+
+(defun j-review--since-bases (root start tip)
+  "Return the parents of START after checking it is TIP or its ancestor in ROOT.
+The parents exclude everything before START, so a root START has none."
+  (pcase (car (j-review--git root "merge-base" "--is-ancestor" start tip))
+    (0 (split-string (j-review--git-read root "rev-parse" (concat start "^@")) "\n" t))
+    (1 (j-review--fail 'not-an-ancestor "The start commit is not on HEAD's history"))
+    (_ (j-review--fail 'git-error "Git could not compare the start commit with HEAD"))))
+
+(defun j-review--revision-p (root revision)
+  "Return non-nil if REVISION resolves to a commit in the checkout at ROOT."
+  (equal 0 (car (j-review--git root "rev-parse" "--verify" "--quiet" "--end-of-options"
+                               (concat revision "^{commit}")))))
+
+(defun j-review--default-base (root &optional configured)
+  "Return the base revision for recent commits in ROOT, or nil.
+Return CONFIGURED when it is non-nil.  Otherwise return the first of
+HEAD's upstream, `origin/HEAD', `main', and `master' that resolves."
+  (or configured
+      (cl-loop for candidate in '("@{upstream}" "origin/HEAD" "main" "master")
+               when (j-review--revision-p root candidate)
+               return (if (string-prefix-p "@" candidate)
+                          (string-remove-suffix
+                           "\n" (j-review--git-read root "rev-parse" "--abbrev-ref" candidate))
+                        candidate))))
+
+(defun j-review--log-entries (root limit &rest revisions)
+  "Return up to LIMIT log entries for REVISIONS in ROOT, newest first.
+Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
+  (mapcar (lambda (record) (split-string record "\x1f"))
+          (split-string
+           (decode-coding-string
+            (apply #'j-review--git-read root "log" "-z" "--no-show-signature"
+                   (format "--max-count=%d" limit) "--format=%H%x1f%s%x1f%an%x1f%ar"
+                   revisions)
+            'utf-8)
+           "\0" t)))
+
+(defun j-review--recent-commits (root base limit)
+  "Return up to LIMIT recent commits of HEAD in ROOT, newest first.
+List the commits that BASE lacks when HEAD is on a branch and has any.
+Otherwise list HEAD's history.  Return nil when HEAD has no commits.
+Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
+  (when (j-review--revision-p root "HEAD")
+    (let ((base-id (and base (j-review--resolve root base))))
+      (or (and base-id
+               (equal 0 (car (j-review--git root "symbolic-ref" "--quiet" "HEAD")))
+               (j-review--log-entries root limit "HEAD" "--not" base-id "--"))
+          (j-review--log-entries root limit "HEAD" "--")))))
 
 (defun j-review--parse-files (bytes)
   "Parse NUL-delimited Git diff output BYTES into a vector of changed files."
