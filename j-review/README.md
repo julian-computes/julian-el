@@ -32,14 +32,34 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r n`, `C-c r p` | Next or previous hunk |
 | `C-c r ]`, `C-c r [` | Next or previous file |
 | `C-c r }`, `C-c r {` | Next or previous commit |
+| `C-c r f`, `C-c r c`, `C-c r r` | File, commit, or range context |
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
 
-Use `M-x j-review-resume` to return from ordinary source exploration. Customize `j-review-key-prefix` to change the review-local prefix. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
+Use `M-x j-review-resume` to return from ordinary source exploration. Historical source panes use the read-only `j-review-mode`. Press `C-h m` there to see its bindings. Customize `j-review-key-prefix` to change the review-local prefix. In Doom, with the library loaded, you can opt into a leader binding such as `SPC g j`:
 
 ```elisp
 (map! :leader :desc "Git revision review" "g j" #'j-review)
 ```
+
+## Supply review context
+
+File context is selected when a review starts. Providers return a string or nil. j-review shows results in registration order, and registering the same identifier replaces its provider in place. Run `M-x j-review-refresh-context` after changing the underlying notes.
+
+For example, this provider shows local Git notes in Commit context when a note exists:
+
+```elisp
+(j-review-register-context-provider
+ 'git-notes "Git notes" '(commit)
+ (lambda (request)
+   (let ((default-directory (plist-get request :repository-root)))
+     (with-temp-buffer
+       (when (eq 0 (process-file "git" nil '(t nil) nil "--no-lazy-fetch"
+                                 "notes" "show" (plist-get request :commit-id)))
+         (buffer-string))))))
+```
+
+All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, and `:commit-ids`. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 
 ## Development checks
 

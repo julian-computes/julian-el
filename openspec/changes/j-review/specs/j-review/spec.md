@@ -22,7 +22,7 @@ The viewer SHALL support a single commit, an explicit `BASE..TIP` range, and a b
 - **THEN** the viewer explains the specific outcome before changing checkout or layout.
 
 ### Requirement: Show changes side by side
-The viewer SHALL show the before and after versions in side-by-side panes, with a header identifying the current commit, range position, file, and hunk where applicable. It SHALL show whitespace changes and represent added, deleted, and renamed paths.
+The viewer SHALL show the before and after versions in side-by-side panes. The header SHALL identify the current commit and its position in the range, the current file and its position among changed files in the commit, and the current hunk where applicable. The viewer SHALL show whitespace changes and represent added, deleted, and renamed paths.
 
 #### Scenario: Root and merge commits
 - **WHEN** the user reviews a root or merge commit

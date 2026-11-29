@@ -16,7 +16,7 @@
 
 ## 3. Get review context
 
-- [ ] 3.1 Implement the ordered provider registry and scoped requests. Return provider headings, text, and errors for the view to display. Test provider results independently of windows, then verify read-only output, initial file scope, scope persistence, refresh on applicable input changes or explicit request, and correct old and new paths for renames. Exercise zero providers, absent results, multiple providers, and provider errors. Document provider registration with a minimal example and specify duplicate registration behavior.
+- [x] 3.1 Implement the ordered provider registry and scoped requests. Return provider headings, text, and errors for the view to display. Test provider results independently of windows, then verify read-only output, initial file scope, scope persistence, refresh on applicable input changes or explicit request, and correct old and new paths for renames. Exercise zero providers, absent results, multiple providers, and provider errors. Document provider registration with a minimal example and specify duplicate registration behavior.
 
 ## 4. Switch the checkout and edit source
 

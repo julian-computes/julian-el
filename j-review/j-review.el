@@ -46,7 +46,8 @@
   selection position (context-scope 'file))
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
-  frame configuration buffers control header left right context window-buffers file)
+  frame configuration buffers control header left right context window-buffers file
+  context-key context-results)
 
 (cl-defstruct (j-review--entry (:constructor j-review--make-entry))
   session view checkout)
@@ -54,9 +55,14 @@
 (defvar j-review--entries (make-hash-table :test #'equal)
   "Review entries indexed by canonical worktree Git directory.")
 
-(defcustom j-review-key-prefix "C-c r"
-  "Key prefix for commands in the review windows."
-  :type 'key-sequence)
+(defvar j-review--context-providers nil
+  "Providers keyed by identifier in registration order.")
+
+(defvar j-review--context-generation 0
+  "Counter used to refresh the view after provider registration changes.")
+
+(defvar-local j-review--shown-context nil
+  "Context key last drawn in this buffer.")
 
 ;;; Read committed changes
 
@@ -83,14 +89,6 @@
                       (format "Git %s failed (status %s)" (car arguments) status)))
     output))
 
-(defun j-review--without-newline (bytes)
-  "Remove one trailing newline from BYTES."
-  (string-remove-suffix "\n" bytes))
-
-(defun j-review--decode (bytes)
-  "Decode historical text BYTES as UTF-8 with Unix line endings."
-  (decode-coding-string bytes 'utf-8-unix))
-
 (defun j-review--decode-path (bytes)
   "Decode Git path BYTES using the local file name coding system."
   (decode-coding-string bytes (or file-name-coding-system
@@ -104,12 +102,10 @@
          (top (j-review--git directory "rev-parse" "--show-toplevel")))
     (unless (equal (car top) 0)
       (j-review--fail 'invalid-repository "Directory is outside a Git checkout"))
-    (cons (file-name-as-directory
-           (file-truename (j-review--decode-path (j-review--without-newline (cdr top)))))
-          (file-truename
-           (j-review--decode-path
-            (j-review--without-newline
-             (j-review--git-read directory "rev-parse" "--absolute-git-dir")))))))
+    (let ((root (j-review--decode-path (string-remove-suffix "\n" (cdr top))))
+          (git-dir (j-review--git-read directory "rev-parse" "--absolute-git-dir")))
+      (cons (file-name-as-directory (file-truename root))
+            (file-truename (j-review--decode-path (string-remove-suffix "\n" git-dir)))))))
 
 (defun j-review--resolve (root revision)
   "Resolve REVISION to a commit object ID in the checkout at ROOT."
@@ -118,7 +114,7 @@
                               (concat revision "^{commit}"))))
     (unless (equal status 0)
       (j-review--fail 'invalid-revision (format "Cannot resolve %S to a commit" revision)))
-    (j-review--without-newline output)))
+    (string-remove-suffix "\n" output)))
 
 (defun j-review--selection-for (repository commit range branch base)
   "Resolve a committed selection in REPOSITORY.
@@ -204,7 +200,8 @@ Supply COMMIT, RANGE, or BRANCH with BASE."
                                  "--raw" "-r" "-M" "-z" arguments)))
           (puthash id (j-review--make-commit
                        :id id :parent parent :merge (not (null (cdr parent-ids)))
-                       :subject (j-review--decode (j-review--without-newline subject))
+                       :subject (decode-coding-string (string-remove-suffix "\n" subject)
+                                                      'utf-8-unix)
                        :files (j-review--parse-files raw))
                    cache)))))
 
@@ -327,22 +324,38 @@ backward.  Return nil at the boundary."
 
 ;;; Show the review
 
-(defvar j-review-command-map
-  (let ((map (make-sparse-keymap)))
-    (dolist (binding '(("n" . j-review-next-hunk) ("p" . j-review-previous-hunk)
-                       ("]" . j-review-next-file) ("[" . j-review-previous-file)
-                       ("}" . j-review-next-commit) ("{" . j-review-previous-commit)
-                       ("h" . j-review-hide) ("q" . j-review-end)))
-      (define-key map (kbd (car binding)) (cdr binding)))
-    map)
-  "Keymap under `j-review-key-prefix' in review windows.")
+(defvar-keymap j-review-command-map
+  :doc "Keymap under `j-review-key-prefix' in review windows."
+  "n" #'j-review-next-hunk
+  "p" #'j-review-previous-hunk
+  "]" #'j-review-next-file
+  "[" #'j-review-previous-file
+  "}" #'j-review-next-commit
+  "{" #'j-review-previous-commit
+  "f" #'j-review-context-file
+  "c" #'j-review-context-commit
+  "r" #'j-review-context-range
+  "h" #'j-review-hide
+  "q" #'j-review-end)
 
-(defun j-review--enable-keys ()
-  "Install the review-local keymap in the current buffer."
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map special-mode-map)
-    (define-key map (kbd j-review-key-prefix) j-review-command-map)
-    (use-local-map map)))
+(defvar-keymap j-review-mode-map
+  :doc "Keymap for read-only j-review buffers."
+  :parent special-mode-map)
+
+(defcustom j-review-key-prefix "C-c r"
+  "Key prefix for commands in the review windows."
+  :type 'string
+  :set (lambda (symbol key)
+         (unless (key-valid-p key)
+           (user-error "Invalid review key prefix: %s" key))
+         (when (boundp symbol)
+           (keymap-unset j-review-mode-map (default-value symbol) t))
+         (keymap-set j-review-mode-map key j-review-command-map)
+         (set-default symbol key)))
+
+(define-derived-mode j-review-mode special-mode "j-review"
+  "Major mode for read-only buffers owned by j-review.
+Use the review prefix to move, change context, hide, or end the review.")
 
 (defun j-review--new-buffer (view label root text)
   "Create a read-only buffer for VIEW named with LABEL.
@@ -353,9 +366,8 @@ Set its default directory to ROOT and fill it with TEXT."
       (setq default-directory root)
       (insert text)
       (goto-char (point-min))
-      (special-mode)
-      (setq-local buffer-file-coding-system 'utf-8-unix)
-      (j-review--enable-keys))
+      (j-review-mode)
+      (setq-local buffer-file-coding-system 'utf-8-unix))
     buffer))
 
 (defun j-review--close-comparison (view)
@@ -406,7 +418,7 @@ Set its default directory to ROOT and fill it with TEXT."
       (setf (j-review--view-left view) ediff-window-A
             (j-review--view-right view) ediff-window-B
             (j-review--view-context view) ediff-control-window)
-      (j-review--enable-keys))
+      (use-local-map j-review-mode-map))
     (dolist (buffer (list left right))
       (with-current-buffer buffer
         (setq buffer-read-only t)))))
@@ -446,8 +458,8 @@ Use ROOT as the default directory of the context buffer."
          (kind (and comparison (j-review--comparison-kind comparison)))
          (bytes (when (eq kind 'text) (j-review--file-bytes selection file)))
          (texts (cond
-                 (bytes (cons (j-review--decode (car bytes))
-                              (j-review--decode (cdr bytes))))
+                 (bytes (cons (decode-coding-string (car bytes) 'utf-8-unix)
+                              (decode-coding-string (cdr bytes) 'utf-8-unix)))
                  (file (cons (j-review--side-summary (j-review--file-old-path file)
                                                     (j-review--file-old-mode file)
                                                     (j-review--file-old-id file))
@@ -460,13 +472,29 @@ Use ROOT as the default directory of the context buffer."
     (if (and comparison (> (j-review--comparison-hunks comparison) 0))
         (j-review--show-ediff view left right)
       (j-review--show-static view left right root))
+    (when bytes
+      (cl-mapc (lambda (buffer path)
+                 (when path
+                   (with-current-buffer buffer
+                     (display-line-numbers-mode 1))))
+               (list left right)
+               (list (j-review--file-old-path file) (j-review--file-new-path file))))
     (let* ((header (j-review--new-buffer view "header" root ""))
-           (window (split-window (window-parent (j-review--view-left view)) -2 'above)))
+           (window (split-window (window-parent (j-review--view-left view)) -5 'above)))
       (with-current-buffer header
         (setq-local mode-line-format nil)
         (setq-local truncate-lines t))
       (set-window-buffer window header)
       (setf (j-review--view-header view) window))
+    (let* ((window (j-review--view-context view))
+           (needed (- 7 (window-total-height window))))
+      (with-current-buffer (window-buffer window)
+        (setq-local mode-line-format nil)
+        (setq-local truncate-lines nil))
+      (when (> needed 0)
+        (let ((growth (window-resizable window needed)))
+          (when (> growth 0)
+            (window-resize window growth)))))
     (setf (j-review--view-file view) file
           (j-review--view-window-buffers view)
           (list (window-buffer (j-review--view-header view))
@@ -477,18 +505,31 @@ Use ROOT as the default directory of the context buffer."
 Use details from COMMIT and the optional FILE and COMPARISON."
   (let ((id (j-review--commit-id commit))
         (hunk (j-review--position-hunk position)))
-    (format " Historical   Commit %d/%d%s   %s%s\n %s"
+    (format "\n   Historical   Commit %d/%d%s%s   %s%s\n   %s\n"
             (1+ (j-review--position-commit position))
             (length (j-review--selection-commits selection))
             (if (j-review--commit-merge commit) "  Merge" "")
+            (if file
+                (format "   File %d/%d" (1+ (j-review--position-file position))
+                        (length (j-review--commit-files commit)))
+              "")
             (cond (hunk (format "Hunk %d/%d" (1+ hunk)
                                 (j-review--comparison-hunks comparison)))
                   ((eq (and comparison (j-review--comparison-kind comparison)) 'binary)
                    "Binary")
-                  (file "File change")
+                  (file "No text hunks")
                   (t "No changed files"))
             (if file (format "   %s" (capitalize (symbol-name (j-review--file-kind file)))) "")
             (concat (substring id 0 (min 10 (length id))) "  " (j-review--commit-subject commit)))))
+
+(defun j-review--view-windows-current-p (view)
+  "Return non-nil when VIEW's windows still show its buffers."
+  (and (j-review--view-window-buffers view)
+       (cl-every (lambda (window buffer)
+                   (and (window-live-p window) (eq (window-buffer window) buffer)))
+                 (list (j-review--view-header view) (j-review--view-left view)
+                       (j-review--view-right view) (j-review--view-context view))
+                 (j-review--view-window-buffers view))))
 
 (defun j-review--update-view (view session position)
   "Show POSITION of SESSION in VIEW and highlight the current hunk."
@@ -498,13 +539,7 @@ Use details from COMMIT and the optional FILE and COMPARISON."
          (comparison (and file (j-review--comparison-for selection file)))
          (hunk (j-review--position-hunk position))
          (header (j-review--header selection position commit file comparison)))
-    (unless (and (eq file (j-review--view-file view))
-                 (j-review--view-window-buffers view)
-                 (cl-every (lambda (window buffer)
-                             (and (window-live-p window) (eq (window-buffer window) buffer)))
-                           (list (j-review--view-header view) (j-review--view-left view)
-                                 (j-review--view-right view) (j-review--view-context view))
-                           (j-review--view-window-buffers view)))
+    (unless (and (eq file (j-review--view-file view)) (j-review--view-windows-current-p view))
       (j-review--close-comparison view)
       (j-review--show-file view selection file comparison))
     (when hunk
@@ -515,7 +550,7 @@ Use details from COMMIT and the optional FILE and COMPARISON."
     (with-current-buffer (window-buffer (j-review--view-header view))
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert header)
+        (insert (propertize header 'face 'bold))
         (goto-char (point-min))
         (set-buffer-modified-p nil)))
     (cl-mapc
@@ -528,14 +563,7 @@ Use details from COMMIT and the optional FILE and COMPARISON."
      (list (j-review--view-left view) (j-review--view-right view))
      '("Before" "After")
      (list (and file (j-review--file-old-path file)) (and file (j-review--file-new-path file))))
-    (let ((window (j-review--view-context view)))
-      (with-current-buffer (window-buffer window)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert "Context\n\nNo review context.")
-          (goto-char (point-min))
-          (set-buffer-modified-p nil)))
-      (set-window-start window 1))
+    (j-review--show-context view session commit file)
     (select-window (j-review--view-right view))))
 
 (defun j-review--visible-entry (frame)
@@ -567,7 +595,7 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
 
 (defun j-review--frame-room-p (frame)
   "Return non-nil when FRAME has room for the review layout."
-  (and (>= (frame-width frame) 52) (>= (frame-height frame) 14)))
+  (and (>= (frame-width frame) 52) (>= (frame-height frame) 18)))
 
 (defun j-review--show (entry frame &optional position)
   "Show review ENTRY in FRAME at POSITION or its saved position."
@@ -596,6 +624,97 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
          (if (eq (car error-data) 'j-review-error)
              (signal (car error-data) (cdr error-data))
            (j-review--fail 'display-error (error-message-string error-data))))))))
+
+;;; Get review context
+
+(defun j-review-register-context-provider (id heading scopes function)
+  "Register a provider with symbol ID, display HEADING, SCOPES, and FUNCTION.
+SCOPES contains any of `file', `commit', and `range'.  FUNCTION takes
+one request plist and returns a string or nil.  Registering the same
+ID again replaces that provider in place."
+  (unless (and id (symbolp id) (stringp heading) (not (string-empty-p heading))
+               (consp scopes) (proper-list-p scopes)
+               (cl-every (lambda (scope) (memq scope '(file commit range))) scopes)
+               (functionp function))
+    (user-error "Specify a provider ID, heading, supported scopes, and function"))
+  (let* ((provider (list (substring-no-properties heading) (copy-sequence scopes) function))
+         (existing (assq id j-review--context-providers)))
+    (if existing
+        (setcdr existing provider)
+      (setq j-review--context-providers
+            (append j-review--context-providers (list (cons id provider))))))
+  (cl-incf j-review--context-generation)
+  id)
+
+(defun j-review-unregister-context-provider (id)
+  "Remove the context provider with identifier ID."
+  (when (assq id j-review--context-providers)
+    (setq j-review--context-providers (assq-delete-all id j-review--context-providers))
+    (cl-incf j-review--context-generation)))
+
+(defun j-review--context-request (selection scope commit file)
+  "Build a context request for SELECTION at SCOPE, COMMIT, and FILE."
+  (append
+   (list :repository-root (j-review--selection-root selection)
+         :scope scope
+         :selection-kind (j-review--selection-kind selection)
+         :selection-labels (j-review--selection-labels selection)
+         :base-ids (j-review--selection-bases selection)
+         :tip-id (j-review--selection-tip selection)
+         :commit-ids (append (j-review--selection-commits selection) nil))
+   (when (memq scope '(file commit))
+     (list :commit-id (j-review--commit-id commit)
+           :parent-id (j-review--commit-parent commit)))
+   (when (eq scope 'file)
+     (list :old-path (j-review--file-old-path file)
+           :new-path (j-review--file-new-path file)
+           :change-kind (j-review--file-kind file)))))
+
+(defun j-review--copy-context-value (value)
+  "Copy mutable parts of VALUE before passing it to a context provider."
+  (cond ((stringp value) (copy-sequence value))
+        ((consp value) (mapcar #'j-review--copy-context-value value))
+        (t value)))
+
+(defun j-review--collect-context (request)
+  "Return provider headings and results for REQUEST in registration order."
+  (cl-loop for (_id heading scopes function) in j-review--context-providers
+           when (memq (plist-get request :scope) scopes)
+           append
+           (condition-case failure
+               (let ((text (funcall function (j-review--copy-context-value request))))
+                 (cond ((or (null text) (equal text "")) nil)
+                       ((stringp text) (list (cons heading (substring-no-properties text))))
+                       (t (list (cons heading "Provider must return text or nil.")))))
+             (error (list (cons heading (format "Provider error: %s" (error-message-string failure))))))))
+
+(defun j-review--show-context (view session commit file)
+  "Render context for SESSION in VIEW at COMMIT and FILE."
+  (let* ((selection (j-review--session-selection session))
+         (scope (j-review--session-context-scope session))
+         (key (list j-review--context-generation selection scope
+                    (pcase scope ('commit commit) ('file file))))
+         (changed (not (equal key (j-review--view-context-key view))))
+         (window (j-review--view-context view)))
+    (when changed
+      (setf (j-review--view-context-results view)
+            (when (and j-review--context-providers (or file (not (eq scope 'file))))
+              (j-review--collect-context (j-review--context-request selection scope commit file)))
+            (j-review--view-context-key view) key))
+    (with-current-buffer (window-buffer window)
+      (when (or changed (not (equal key j-review--shown-context)))
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert (propertize (format "  %s context\n\n" (capitalize (symbol-name scope)))
+                              'face 'bold))
+          (if-let* ((results (j-review--view-context-results view)))
+              (dolist (result results)
+                (insert (propertize (car result) 'face 'bold) "\n" (string-trim-right (cdr result)) "\n\n"))
+            (insert "No review context."))
+          (goto-char (point-min))
+          (set-window-start window (point-min))
+          (set-buffer-modified-p nil)
+          (setq j-review--shown-context key))))))
 
 ;;; Commands
 
@@ -730,6 +849,43 @@ The result status is `opened', `resumed', or `blocked'.  A blocker includes
          (selection (j-review--session-selection (j-review--entry-session entry))))
     (j-review--hide-view entry)
     (remhash (j-review--selection-git-directory selection) j-review--entries)))
+
+(defun j-review--set-context-scope (scope &optional refresh)
+  "Select context SCOPE in the current review or REFRESH the current scope."
+  (let* ((entry (or (j-review--visible-entry (selected-frame))
+                    (user-error "Resume the review before changing context")))
+         (session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (position (j-review--session-position session))
+         (view (j-review--entry-view entry)))
+    (if refresh
+        (setf (j-review--view-context-key view) nil)
+      (setf (j-review--session-context-scope session) scope))
+    (if (j-review--view-windows-current-p view)
+        (j-review--show-context view session
+                                (j-review--commit-at selection (j-review--position-commit position))
+                                (j-review--file-at selection position))
+      (j-review--show entry (selected-frame)))))
+
+(defun j-review-context-file ()
+  "Show context for the current changed file."
+  (interactive)
+  (j-review--set-context-scope 'file))
+
+(defun j-review-context-commit ()
+  "Show context for the current commit."
+  (interactive)
+  (j-review--set-context-scope 'commit))
+
+(defun j-review-context-range ()
+  "Show context for the current revision selection."
+  (interactive)
+  (j-review--set-context-scope 'range))
+
+(defun j-review-refresh-context ()
+  "Run the providers again for the current context scope."
+  (interactive)
+  (j-review--set-context-scope nil t))
 
 (defun j-review--move (unit direction)
   "Move by UNIT in DIRECTION and show the new review position.
