@@ -30,32 +30,32 @@
 
 ## 5. Narration lifecycle and action logging
 
-- [ ] 5.1 Create `j-review/j-review-narrate.el` requiring comments, and add it to the lint sources. Verify that `make -C j-review lint` passes and that loading it without `rec` or any transcription program raises no error.
-- [ ] 5.2 Implement narration start and stop within the session, where stopping does not finish the session. Verify with ERT tests that commands outside a review explain and do nothing, that a second start reuses the narration in progress, and that a typed comment during a narration lands in the same transcript.
-- [ ] 5.3 Log `move`, `hide`, `resume`, `edit`, and `rewrite` actions through `j-review-comments-log` while narrating, and add the hidden-layout `window-buffer-change-functions` watcher. Verify with ERT tests that a move is logged with its position, that visiting a file while hidden logs its path and line but no contents, and that resuming removes the watcher.
+- [x] 5.1 Create `j-review/j-review-narrate.el` requiring comments, and add it to the lint sources. Verify that `make -C j-review lint` passes and that loading it without `rec` or any transcription program raises no error.
+- [x] 5.2 Implement narration start and stop within the session, where stopping does not finish the session. Verify with ERT tests that commands outside a review explain and do nothing, that a second start reuses the narration in progress, and that a typed comment during a narration lands in the same transcript.
+- [x] 5.3 Log `move`, `hide`, `resume`, `edit`, and `rewrite` actions through `j-review-comments-log` while narrating, and add the hidden-layout `window-buffer-change-functions` watcher. Verify with ERT tests that a move is logged with its position, that visiting a file while hidden logs its path and line but no contents, and that resuming removes the watcher.
 
 ## 6. Recording and transcription
 
-- [ ] 6.1 Implement the recorder from `j-review-narrate-record-command`. It starts with `make-process`, stops with `interrupt-process`, and waits for exit, and each clip adds a pending voice comment at its starting anchor. Verify with an ERT test that uses a fake recorder script that writes a placeholder file and exits on SIGINT, and with a test that a missing program reports the reason and the microphone permission hint and leaves no clip recording.
-- [ ] 6.2 Implement the engine registry, the FIFO queue, and result files `clip-NNN.<engine>.eld`, resolving each clip's comment. Verify with ERT tests using a stub engine that results arrive in order, that navigation is not blocked while a result is pending, and that `:error` results are saved and do not stop later clips.
-- [ ] 6.3 Implement the shell engine with `%f` and `%o` substitution. It reads `%o.json`, then `%o.txt`, then stdout, and parses whisper.cpp and OpenAI Whisper JSON. Verify with ERT tests that use small shell scripts emitting each format, plus one that exits non-zero.
-- [ ] 6.4 Implement `j-review-narrate-retry` for failed clips. Verify with an ERT test where a stub engine fails once and then succeeds.
+- [x] 6.1 Implement the recorder from `j-review-narrate-record-command`. It starts with `make-process`, stops with `interrupt-process`, and waits for exit, and each clip adds a pending voice comment at its starting anchor. Verify with an ERT test that uses a fake recorder script that writes a placeholder file and exits on SIGINT, and with a test that a missing program reports the reason and the microphone permission hint and leaves no clip recording.
+- [x] 6.2 Implement the engine registry, the FIFO queue, and result files `clip-NNN.<engine>.eld`, resolving each clip's comment. Verify with ERT tests using a stub engine that results arrive in order, that navigation is not blocked while a result is pending, and that `:error` results are saved and do not stop later clips.
+- [x] 6.3 Implement the shell engine with `%f` and `%o` substitution. It reads `%o.json`, then `%o.txt`, then stdout, and parses whisper.cpp and OpenAI Whisper JSON. Verify with ERT tests that use small shell scripts emitting each format, plus one that exits non-zero.
+- [x] 6.4 Implement `j-review-narrate-retry` for failed clips. Verify with an ERT test where a stub engine fails once and then succeeds.
 
 ## 7. Splitting and transcribing again
 
-- [ ] 7.1 Split segmented clips at moves into anchored pieces for the renderer, and list moves after plain-text clips. Verify with ERT tests for a move during a segmented clip and during a plain-text clip.
-- [ ] 7.2 Implement transcribing a saved session again with a chosen engine. Verify with an ERT test that a second stub engine writes new result files and leaves the audio, `events.eld`, and the first engine's results unchanged.
+- [x] 7.1 Split segmented clips at moves into anchored pieces for the renderer, and list moves after plain-text clips. Verify with ERT tests for a move during a segmented clip and during a plain-text clip.
+- [x] 7.2 Implement transcribing a saved session again with a chosen engine. Verify with an ERT test that a second stub engine writes new result files and leaves the audio, `events.eld`, and the first engine's results unchanged.
 
 ## 8. Narration keys, status, and documentation
 
-- [ ] 8.1 Bind `m` and `M` and add the Narrate group to the review menu on load. Verify with ERT tests that the keys resolve only after loading.
-- [ ] 8.2 Show recording status through `j-review-header-functions`, with a one-second timer only while recording. Verify with an ERT test that the header shows the recording mark and pending count and that no timer remains after a clip stops.
-- [ ] 8.3 Bind `gm` in `j-review-evil.el` in a `with-eval-after-load 'j-review-narrate` block, one block per optional library. Verify with ERT tests that run only when Evil is on the load path: `gm` toggles talking when narration loads either before or after `j-review-evil`, and `gm` keeps its standard Evil meaning when only the base package and `j-review-evil` are loaded.
-- [ ] 8.4 Add a README section on narration covering loading, keys, recorder and engine settings, a whisper.cpp example, the macOS microphone permission, clip storage, and the Evil `gm` override. Verify that each documented command and variable exists.
+- [x] 8.1 Bind `m` and `M` and add the Narrate group to the review menu on load. Verify with ERT tests that the keys resolve only after loading.
+- [x] 8.2 Show recording status through `j-review-header-functions`, with a one-second timer only while recording. Verify with an ERT test that the header shows the recording mark and pending count and that no timer remains after a clip stops.
+- [x] 8.3 Bind `gm` in `j-review-evil.el` through its table of optional library keys, one entry per optional library, bound from `after-load-functions` once the library loads. Verify with ERT tests that run only when Evil is on the load path: `gm` toggles talking when narration loads either before or after `j-review-evil`, and `gm` keeps its standard Evil meaning when only the base package and `j-review-evil` are loaded.
+- [x] 8.4 Add a README section on narration covering loading, keys, recorder and engine settings, a whisper.cpp example, the macOS microphone permission, clip storage, and the Evil `gm` override. Verify that each documented command and variable exists.
 
 ## 9. Integration
 
-- [ ] 9.1 Run `make -C j-review check PACKAGE_LINT_DIR=...` and verify that Checkdoc, package-lint, byte compilation, and ERT all pass.
+- [x] 9.1 Run `make -C j-review check PACKAGE_LINT_DIR=...` and verify that Checkdoc, package-lint, byte compilation, and ERT all pass. Result with Emacs 31.1: everything passes except `j-review-test-discard-needs-confirmation-and-only-touches-selected-paths`, which fails the same way on `main` before this change.
 - [ ] 9.2 Manually review a short range in the running Emacs with `rec` and one real transcription command. Type a comment, speak a clip, move during a clip, amend, then finish and copy the transcript in both orders. Record the result in this task, as was done for the picker check.
 
 ## Workflow follow-up

@@ -38,8 +38,9 @@ a list of piece plists with `:anchor', `:time', `:text', and optional
 `:notes', a list of strings shown after the text in location order.")
 
 (defvar j-review-comments-finish-functions nil
-  "Functions called with a checkout root when its session stops.
-A session stops when it is finished or when its review ends.")
+  "Functions called with a checkout root just before its session stops.
+A session stops when it is finished or when its review ends.  The
+functions may still add entries to the session.")
 
 ;;; Sessions and the log
 
@@ -633,6 +634,7 @@ the transcript and \\[j-review-comments-save] saves it to a file."
   "Finish SESSION and return its editable transcript buffer in ORDER."
   (let ((root (j-review-comments--session-root session))
         (buffer (j-review-comments--transcript-buffer (j-review-comments--session-directory session))))
+    (run-hook-with-args 'j-review-comments-finish-functions root)
     (j-review-comments--append session (list :type 'finish :time (float-time)))
     (setf (j-review-comments--session-finished session) t
           (j-review-comments--session-order session) order
@@ -641,7 +643,6 @@ the transcript and \\[j-review-comments-save] saves it to a file."
       (remhash root j-review-comments--sessions))
     (puthash root buffer j-review-comments--last-buffers)
     (j-review-comments--fill buffer (j-review-comments-render (j-review-comments--entries session) order) t)
-    (run-hook-with-args 'j-review-comments-finish-functions root)
     buffer))
 
 (defun j-review-comments-transcript (&optional ask)
@@ -925,8 +926,8 @@ the comment and adds a deletion entry."
              (let ((buffer (j-review-comments--finish session j-review-comments-order)))
                ;; The review restores the previous window layout after this event.
                (run-at-time 0 nil (lambda () (when (buffer-live-p buffer) (pop-to-buffer buffer)))))
-           (remhash root j-review-comments--sessions)
            (run-hook-with-args 'j-review-comments-finish-functions root)
+           (remhash root j-review-comments--sessions)
            (when (j-review-comments--has-comments session)
              (message "Comments saved in %s.  Reopen them with M-x j-review-comments-reopen"
                       (abbreviate-file-name (j-review-comments--session-directory session))))))))))

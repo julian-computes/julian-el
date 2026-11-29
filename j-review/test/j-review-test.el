@@ -5,6 +5,7 @@
 (require 'j-review-notes)
 (require 'j-review-evil)
 (require 'j-review-comments)
+(require 'j-review-narrate)
 
 ;; Stubbing minibuffer primitives does not need native compiler trampolines.
 (setq native-comp-enable-subr-trampolines nil)
@@ -1438,7 +1439,15 @@ its line 10, and changes the mode of mode.  The second commit is empty."
                                                  while (string-match "j-review-comments-finish"
                                                                      layout start)
                                                  count t
-                                                 do (setq start (match-end 0))))))))
+                                                 do (setq start (match-end 0))))))
+                               (lambda () (let ((exec-path nil)) (require 'j-review-narrate)) t)
+                               (lambda () (eq (funcall bound "m") 'j-review-narrate-talk))
+                               (lambda () (eq (funcall bound "M") 'j-review-narrate-stop))
+                               (lambda () (eq (plist-get (cdr (funcall menu "m")) :command)
+                                              'j-review-narrate-talk))
+                               (lambda () (eq (plist-get (cdr (funcall menu "M")) :command)
+                                              'j-review-narrate-stop))
+                               (lambda () (eq (funcall bound ";") 'j-review-comment))))
                   (setq step (1+ step))
                   (unless (ignore-errors (funcall check))
                     (kill-emacs step)))
@@ -1861,6 +1870,500 @@ its line 10, and changes the mode of mode.  The second commit is empty."
                             (j-review-end))))
         (should-not (gethash root j-review-comments--sessions))
         (should (= (length (j-review-test--session-directories)) 4))))))
+
+;;; Narration
+
+(defvar j-review-test--engine-calls nil
+  "Calls of the deferred test engine as (FILE . CALLBACK), newest first.")
+
+(defun j-review-test--script (directory name body)
+  "Write an executable shell script NAME with BODY in DIRECTORY.
+Return its path."
+  (let ((file (expand-file-name name directory)))
+    (with-temp-file file
+      (insert "#!/bin/sh\n" body))
+    (set-file-modes file #o755)
+    file))
+
+(defun j-review-test--wait-for (predicate)
+  "Wait up to five seconds for PREDICATE to return non-nil, and return it."
+  (let ((deadline (+ (float-time) 5)))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (funcall predicate)))
+
+(defmacro j-review-test--with-narration (&rest body)
+  "Run BODY with fresh narration and comment state and a fake recorder.
+The recorder writes RIFF, appends done on SIGINT, and exits.  The
+`deferred' engine records its calls in `j-review-test--engine-calls'
+and is selected.  Bind `scripts' to a temporary directory for scripts."
+  (declare (indent 0))
+  `(let* ((scripts (make-temp-file "j-review-scripts-" t))
+          (j-review-narrate--narrations (make-hash-table :test #'equal))
+          (j-review-narrate--queue nil)
+          (j-review-narrate--current nil)
+          (j-review-narrate--timer nil)
+          (j-review-narrate--engines j-review-narrate--engines)
+          (j-review-test--engine-calls nil)
+          (j-review-narrate-engine 'deferred)
+          (j-review-narrate-record-command
+           (list (j-review-test--script
+                  scripts "recorder"
+                  "trap 'printf done >> \"$1\"; exit 0' INT\nprintf RIFF > \"$1\"\nwhile :; do sleep 0.02; done\n")
+                 "%f")))
+     (j-review-narrate-register-engine 'deferred "Deferred test engine"
+                                       (lambda (file callback)
+                                         (push (cons file callback) j-review-test--engine-calls)
+                                         nil))
+     (unwind-protect
+         (j-review-test--with-comments ,@body)
+       (maphash (lambda (_root narration)
+                  (when-let* ((recorder (j-review-narrate--narration-recorder narration)))
+                    (delete-process recorder)))
+                j-review-narrate--narrations)
+       (when j-review-narrate--timer
+         (cancel-timer j-review-narrate--timer))
+       (remove-hook 'window-buffer-change-functions #'j-review-narrate--window-change)
+       (delete-directory scripts t))))
+
+(defun j-review-test--recording-p (narration)
+  "Return non-nil once NARRATION's recorder has written audio."
+  (let ((file (j-review-narrate--narration-file narration)))
+    (and (j-review-narrate--narration-recorder narration) file
+         (file-attribute-size (file-attributes file))
+         (> (file-attribute-size (file-attributes file)) 0))))
+
+(defun j-review-test--record-clip (root)
+  "Record one short clip in the review at ROOT and return its narration."
+  (j-review-narrate-talk)
+  (let ((narration (gethash root j-review-narrate--narrations)))
+    (should (j-review-test--wait-for (lambda () (j-review-test--recording-p narration))))
+    (j-review-narrate-talk)
+    narration))
+
+(defun j-review-test--last-entry (root type)
+  "Return the last entry of TYPE in the session of the review at ROOT."
+  (car (last (cl-remove-if-not (lambda (entry) (eq (plist-get entry :type) type))
+                               (j-review-comments-session-entries root)))))
+
+(defun j-review-test--voice-comments (root)
+  "Return the folded spoken comments of the review at ROOT."
+  (cl-remove-if-not (lambda (comment) (eq (plist-get comment :source) 'voice))
+                    (j-review-comments--fold (j-review-comments-session-entries root))))
+
+(ert-deftest j-review-test-narration-lifecycle ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture)))
+        (should-error (j-review-narrate-talk) :type 'user-error)
+        (should-error (j-review-narrate-start) :type 'user-error)
+        (should-error (j-review-narrate-stop) :type 'user-error)
+        (should (zerop (hash-table-count j-review-narrate--narrations)))
+        (should-not (j-review-test--session-directories))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((root (car (j-review--repository directory)))
+                     (narration (progn (j-review-narrate-start)
+                                       (gethash root j-review-narrate--narrations))))
+                (should narration)
+                (j-review-narrate-start)
+                (should (eq (gethash root j-review-narrate--narrations) narration))
+                (j-review-comments-add 'typed :body '(:text "Typed while narrating."))
+                (j-review-narrate-talk)
+                (should (j-review-test--wait-for (lambda () (j-review-test--recording-p narration))))
+                (j-review-next-hunk)
+                (j-review-narrate-talk)
+                (should-not (j-review-narrate--narration-recorder narration))
+                (should (= (length j-review-test--engine-calls) 1))
+                (funcall (cdar j-review-test--engine-calls) '(:text " Spoken while narrating. "))
+                (let* ((session-directory (j-review-comments-directory root))
+                       (entries (j-review-comments-session-entries root))
+                       (voice (car (j-review-test--voice-comments root)))
+                       (clip (j-review-test--last-entry root 'clip)))
+                  (should (equal (plist-get voice :body) '(:text "Spoken while narrating.")))
+                  (should (equal (plist-get (plist-get voice :anchor) :hunk) 0))
+                  (should (equal (plist-get clip :id) (plist-get voice :id)))
+                  (should (equal (plist-get clip :file) "clip-001.wav"))
+                  (should (equal (plist-get clip :start) (plist-get voice :time)))
+                  (should (> (plist-get clip :length) 0))
+                  (should (equal (j-review-test--file-bytes
+                                  (expand-file-name "clip-001.wav" session-directory))
+                                 "RIFFdone"))
+                  (should (equal (j-review-narrate--read-result
+                                  (expand-file-name "clip-001.deferred.eld" session-directory))
+                                 '(:text " Spoken while narrating. ")))
+                  (should (equal (plist-get (plist-get (j-review-test--last-entry root 'move) :anchor)
+                                            :hunk)
+                                 1))
+                  (let ((text (j-review-comments-render entries 'time)))
+                    (should (string-match-p "Started narrating" text))
+                    (should (string-match-p "Typed while narrating\\." text))
+                    (should (string-match-p "Spoken comment · .*\n\n.*\n\n```\none\ntwo\n```\n\nSpoken while narrating\\." text))))
+                (j-review-narrate-stop)
+                (should-not (gethash root j-review-narrate--narrations))
+                (should (gethash root j-review-comments--sessions))
+                (should (eq (plist-get (car (last (j-review-comments-session-entries root))) :type)
+                            'narrate-stop))
+                (should-error (j-review-narrate-stop) :type 'user-error))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-narration-recorder-failures ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture))
+            messages)
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory))))
+                (let* ((j-review-narrate-record-command '("j-review-no-such-recorder" "%f"))
+                       (failure (should-error (j-review-narrate-talk) :type 'user-error)))
+                  (should (string-match-p "j-review-no-such-recorder was not found" (cadr failure)))
+                  (should (string-match-p "Microphone" (cadr failure))))
+                (should-not (gethash root j-review-narrate--narrations))
+                (let ((j-review-narrate-record-command
+                       (list (j-review-test--script scripts "broken"
+                                                    "echo 'no input device' >&2\nexit 1\n")
+                             "%f")))
+                  (cl-letf (((symbol-function 'message)
+                             (lambda (format &rest arguments)
+                               (when format (push (apply #'format-message format arguments) messages)))))
+                    (j-review-narrate-talk)
+                    (let ((narration (gethash root j-review-narrate--narrations)))
+                      (should (j-review-test--wait-for
+                               (lambda () (not (j-review-narrate--narration-recorder narration))))))))
+                (should (cl-some (lambda (message)
+                                   (string-match-p "status 1: no input device.*Microphone" message))
+                                 messages))
+                (should-not j-review-narrate--timer)
+                (should-not (j-review-test--voice-comments root))
+                (should-not (directory-files (j-review-comments-directory root) nil "\\.wav\\'")))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-narration-transcription-queue ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((root (car (j-review--repository directory)))
+                     (session (j-review--entry-session (j-review--visible-entry (selected-frame))))
+                     (narration (progn (j-review-test--record-clip root)
+                                       (j-review-test--record-clip root))))
+                (should (= (length j-review-test--engine-calls) 1))
+                (should (string-suffix-p "/clip-001.wav" (caar j-review-test--engine-calls)))
+                (should (= (j-review-narrate--narration-pending narration) 2))
+                (should (equal (j-review-narrate--header root) "Narrating · 2 pending"))
+                (j-review-next-hunk)
+                (should (equal (j-review--session-position session) (j-review--make-position 0 0 1)))
+                (funcall (cdar j-review-test--engine-calls) '(:error "engine broke"))
+                (should (= (length j-review-test--engine-calls) 2))
+                (should (string-suffix-p "/clip-002.wav" (caar j-review-test--engine-calls)))
+                (funcall (cdar j-review-test--engine-calls) '(:segments ((0.0 1.0 " Second clip."))))
+                (should (zerop (j-review-narrate--narration-pending narration)))
+                (should (equal (mapcar (lambda (comment) (plist-get comment :body))
+                                       (j-review-test--voice-comments root))
+                               '((:failed "engine broke") (:segments ((0.0 1.0 " Second clip."))))))
+                (should (equal (j-review-narrate--read-result
+                                (expand-file-name "clip-001.deferred.eld" (j-review-comments-directory root)))
+                               '(:error "engine broke")))
+                (let ((text (j-review-comments-render (j-review-comments-session-entries root) 'time)))
+                  (should (string-match-p "_Failed: engine broke_" text))
+                  (should (string-match-p "\n\nSecond clip\\.\n" text)))
+                (j-review-narrate-retry)
+                (should (= (length j-review-test--engine-calls) 3))
+                (should (string-suffix-p "/clip-001.wav" (caar j-review-test--engine-calls)))
+                (should (equal (plist-get (car (j-review-test--voice-comments root)) :body) '(:pending)))
+                (funcall (cdar j-review-test--engine-calls) '(:text "First clip."))
+                (should (equal (plist-get (car (j-review-test--voice-comments root)) :body)
+                               '(:text "First clip.")))
+                (should-error (j-review-narrate-retry) :type 'user-error)
+                (let ((j-review-narrate-engine 'broken))
+                  (j-review-narrate-register-engine 'broken "Broken" (lambda (_file _callback)
+                                                                       (error "No model")))
+                  (j-review-test--record-clip root))
+                (should (equal (plist-get (car (last (j-review-test--voice-comments root))) :body)
+                               '(:failed "No model")))
+                (should-not j-review-narrate--current))
+            (j-review-end)))))))
+
+(defun j-review-test--shell-result (command &optional file)
+  "Return the shell engine's result for COMMAND on audio FILE."
+  (let ((j-review-narrate-shell-command command)
+        result)
+    (j-review-narrate--shell-engine (or file "/tmp/clip.wav") (lambda (value) (setq result value)))
+    (j-review-test--wait-for (lambda () result))))
+
+(ert-deftest j-review-test-narration-shell-engine ()
+  (let ((scripts (make-temp-file "j-review-scripts-" t)))
+    (unwind-protect
+        (progn
+          (should (string-match-p "j-review-narrate-shell-command"
+                                  (plist-get (j-review-test--shell-result nil) :error)))
+          (should (equal (j-review-test--shell-result
+                          (list (j-review-test--script
+                                 scripts "whisper-cpp"
+                                 "cat > \"$2.json\" <<'EOF'
+{\"transcription\": [{\"offsets\": {\"from\": 0, \"to\": 1500}, \"text\": \" Hello\"},
+                     {\"offsets\": {\"from\": 1500, \"to\": 3000}, \"text\": \" there.\"},
+                     {\"offsets\": {\"from\": 3000, \"to\": 3100}, \"text\": \" \"}]}
+EOF
+echo ignored
+")
+                                "%f" "%o"))
+                         '(:segments ((0.0 1.5 "Hello") (1.5 3.0 "there.")))))
+          (should (equal (j-review-test--shell-result
+                          (list (j-review-test--script
+                                 scripts "openai"
+                                 "cat <<'EOF'
+{\"text\": \" Hi all.\", \"segments\": [{\"start\": 0, \"end\": 2.5, \"text\": \" Hi all.\"}]}
+EOF
+")))
+                         '(:segments ((0.0 2.5 "Hi all.")))))
+          (should (equal (j-review-test--shell-result
+                          (list (j-review-test--script scripts "text-file"
+                                                       "printf ' Plain words.\\n' > \"$1.txt\"\n")
+                                "%o"))
+                         '(:text "Plain words.")))
+          (should (equal (j-review-test--shell-result
+                          (list (j-review-test--script scripts "stdout" "echo \"read $1\"\n")
+                                "--file=%f"))
+                         '(:text "read --file=/tmp/clip.wav")))
+          (should (equal (j-review-test--shell-result
+                          (list (j-review-test--script scripts "braces" "echo '{not json'\n")))
+                         '(:text "{not json")))
+          (let ((result (j-review-test--shell-result
+                         (list (j-review-test--script scripts "failing"
+                                                      "echo 'loading' >&2\necho 'model missing' >&2\nexit 3\n")))))
+            (should (string-match-p "failing exited with status 3: loading  model missing\\'"
+                                    (plist-get result :error))))
+          (should (plist-get (j-review-test--shell-result '("j-review-no-such-transcriber" "%f")) :error)))
+      (delete-directory scripts t))))
+
+(defun j-review-test--anchor (hunk start end)
+  "Return a hunk anchor for test logs."
+  (list :kind 'hunk :side 'new :start start :end end :excerpt (format "line %d" start) :omitted 0
+        :commit-index 0 :commit-id "0123456789abcdef" :subject "Change" :file-index 0
+        :old-path "a" :new-path "a" :hunk hunk :hunk-count 2))
+
+(ert-deftest j-review-test-narration-splits-clips-at-moves ()
+  (let* ((first (j-review-test--anchor 0 1 2))
+         (second (j-review-test--anchor 1 9 9))
+         (base (list (list :type 'session :version 1 :time 1000.0 :repository "/repo/"
+                           :selection '(:kind commit :labels ("0123456789") :commit-count 1))
+                     (list :type 'comment :id 1 :time 1010.0 :source 'voice :anchor first
+                           :body '(:pending))
+                     (list :type 'move :time 1013.0 :summary "Moved" :anchor second)
+                     (list :type 'clip :id 1 :clip 1 :file "clip-001.wav" :start 1010.0 :length 6.0)
+                     (list :type 'move :time 1030.0 :summary "Moved" :anchor first)))
+         (segmented (append base (list (list :type 'comment-resolve :id 1 :time 1020.0
+                                             :body '(:segments ((0.0 2.0 " This rename")
+                                                                (2.0 2.9 " is fine.")
+                                                                (3.5 5.0 " This check is wrong.")))))))
+         (plain (append base (list (list :type 'comment-resolve :id 1 :time 1020.0
+                                         :body '(:text "All of it."))))))
+    (let ((pieces (j-review-narrate--pieces (car (j-review-comments--fold segmented)) segmented)))
+      (should (equal (mapcar (lambda (piece) (plist-get piece :text)) pieces)
+                     '("This rename is fine." "This check is wrong.")))
+      (should (equal (mapcar (lambda (piece) (plist-get (plist-get piece :anchor) :hunk)) pieces)
+                     '(0 1)))
+      (should (equal (mapcar (lambda (piece) (plist-get piece :time)) pieces) '(1010.0 1013.5))))
+    (let ((text (j-review-comments-render segmented 'location)))
+      (should (string-match-p "#### Lines 1-2, hunk 1 of 2 · Spoken comment · [0-9:]+\n\n```\nline 1\n```\n\nThis rename is fine\\.\n"
+                              text))
+      (should (string-match-p "#### Line 9, hunk 2 of 2 · Spoken comment · [0-9:]+\n\n```\nline 9\n```\n\nThis check is wrong\\.\n"
+                              text)))
+    (let ((text (j-review-comments-render plain 'location)))
+      (should (string-match-p "All of it\\.\n\n- [0-9:]+ moved to Commit `0123456789` Change, `a`, line 9, hunk 2 of 2\n"
+                              text))
+      (should-not (string-match-p "1030" text))
+      (should-not (string-match-p "#### Line 9" text)))
+    (let ((text (j-review-comments-render plain 'time)))
+      (should (string-match-p "All of it\\.\n\n- [0-9:]+ Moved: Commit `0123456789` Change, `a`, line 9"
+                              text)))))
+
+(ert-deftest j-review-test-narration-transcribe-saved-session ()
+  (j-review-test--with-narration
+    (let* ((session (make-temp-file "j-review-session-" t))
+           (log (expand-file-name "events.eld" session))
+           (audio (expand-file-name "clip-001.wav" session))
+           (first (expand-file-name "clip-001.deferred.eld" session))
+           (second (expand-file-name "clip-001.second.eld" session)))
+      (unwind-protect
+          (progn
+            (with-temp-file log
+              (dolist (entry (list (list :type 'session :version 1 :time 1000.0 :repository "/repo/"
+                                         :selection '(:kind commit :labels ("0123456789")
+                                                            :commit-count 1))
+                                   (list :type 'comment :id 1 :time 1010.0 :source 'voice
+                                         :anchor (j-review-test--anchor 0 1 2) :body '(:pending))
+                                   (list :type 'clip :id 1 :clip 1 :file "clip-001.wav"
+                                         :start 1010.0 :length 2.0)))
+                (prin1 entry (current-buffer))
+                (insert "\n")))
+            (with-temp-file audio (insert "RIFF"))
+            (with-temp-file first (prin1 '(:text "First engine.") (current-buffer)))
+            (let ((before (mapcar #'j-review-test--file-bytes (list log audio first))))
+              (j-review-narrate-register-engine
+               'second "Second test engine"
+               (lambda (file callback)
+                 (funcall callback (list :text (format "Second engine read %s."
+                                                       (file-name-nondirectory file))))))
+              (save-window-excursion
+                (j-review-narrate-transcribe-session session 'second 'time))
+              (should (equal (mapcar #'j-review-test--file-bytes (list log audio first)) before))
+              (should (equal (j-review-narrate--read-result second)
+                             '(:text "Second engine read clip-001.wav.")))
+              (with-current-buffer (j-review-comments--transcript-buffer session)
+                (should (string-match-p "Second engine read clip-001\\.wav\\." (buffer-string)))
+                (should-not (string-match-p "Pending" (buffer-string))))
+              (should-error (j-review-narrate-transcribe-session session 'missing) :type 'user-error)))
+        (delete-directory session t)))))
+
+(ert-deftest j-review-test-narration-logs-review-actions ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory))))
+                (j-review-next-hunk)
+                (should-not (j-review-test--session-directories))
+                (j-review-narrate-start)
+                (j-review-next-hunk)
+                (let ((move (j-review-test--last-entry root 'move)))
+                  (should (equal (plist-get move :summary) "Moved"))
+                  (should (numberp (plist-get move :time)))
+                  (should (equal (plist-get (plist-get move :anchor) :hunk) 2))
+                  (should (equal (plist-get (plist-get move :anchor) :new-path) "a"))
+                  (should (equal (plist-get (plist-get move :anchor) :start) 9)))
+                (j-review-hide)
+                (should (j-review-test--last-entry root 'hide))
+                (should (memq #'j-review-narrate--window-change
+                              (default-value 'window-buffer-change-functions)))
+                (j-review-test--write "notes.txt" "first\nsecond\nsecret contents\n")
+                (let ((buffer (find-file-noselect (expand-file-name "notes.txt"))))
+                  (set-window-buffer (selected-window) buffer)
+                  (set-window-point (selected-window) (with-current-buffer buffer
+                                                        (goto-char (point-min))
+                                                        (line-beginning-position 2)))
+                  (j-review-narrate--window-change)
+                  (j-review-narrate--window-change))
+                (let ((visits (cl-remove-if-not (lambda (entry) (eq (plist-get entry :type) 'visit))
+                                                (j-review-comments-session-entries root))))
+                  (should (= (length visits) 1))
+                  (should (equal (plist-get (car visits) :summary) "Visited `notes.txt` line 2"))
+                  (should (equal (plist-get (car visits) :line) 2))
+                  (should-not (string-match-p "secret" (prin1-to-string visits))))
+                (j-review-resume)
+                (should (j-review-test--last-entry root 'resume))
+                (should-not (memq #'j-review-narrate--window-change
+                                  (default-value 'window-buffer-change-functions)))
+                (j-review-narrate--on-event (list :type 'edit :repository-root root :path "a"
+                                                  :ranges '((4 . 4) (8 . 9))))
+                (should (equal (plist-get (j-review-test--last-entry root 'edit) :summary)
+                               "Edited `a` lines 4, 8-9"))
+                (j-review-narrate--on-event (list :type 'rewrite :repository-root root :branch "main"
+                                                  :mapping '(("0123456789abc" . "fedcba9876543"))))
+                (should (equal (plist-get (j-review-test--last-entry root 'amend) :summary)
+                               "Rewrote `main`: `0123456789` → `fedcba9876`"))
+                (let ((text (j-review-comments-render (j-review-comments-session-entries root) 'time)))
+                  (should (string-match-p "Moved: Commit `[0-9a-f]+` first, `a`, line 9, hunk 3 of 3" text))
+                  (should (string-match-p "Left the review\n.*Visited `notes.txt` line 2\n.*Returned to the review"
+                                          text))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-narration-header-status ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((root (car (j-review--repository directory)))
+                     (view (j-review--entry-view (j-review--visible-entry (selected-frame)))))
+                (should-not (j-review-narrate--header root))
+                (j-review-narrate-talk)
+                (let ((narration (gethash root j-review-narrate--narrations)))
+                  (should (j-review-test--wait-for (lambda () (j-review-test--recording-p narration))))
+                  (should (string-match-p "\\`● 00:0[0-9]\\'" (j-review-narrate--header root)))
+                  (setf (j-review-narrate--narration-pending narration) 2
+                        (j-review-narrate--narration-start narration) (- (float-time) 7.2))
+                  (should (equal (j-review-narrate--header root) "● 00:07 · 2 pending"))
+                  (with-current-buffer (window-buffer (j-review--view-header view))
+                    (should (string-match-p "● 00:07 · 2 pending" (eval (cadr header-line-format) t))))
+                  (should (memq j-review-narrate--timer timer-list))
+                  (let ((timer j-review-narrate--timer))
+                    (j-review-narrate-talk)
+                    (should-not j-review-narrate--timer)
+                    (should-not (memq timer timer-list)))
+                  (should (equal (j-review-narrate--header root) "Narrating · 3 pending"))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-narration-stops-with-the-session ()
+  (j-review-test--with-repo
+    (j-review-test--with-narration
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory))))
+                (j-review-narrate-talk)
+                (let ((narration (gethash root j-review-narrate--narrations)))
+                  (should (j-review-test--wait-for (lambda () (j-review-test--recording-p narration))))
+                  (save-window-excursion (j-review-comments-finish))
+                  (should-not (j-review-narrate--narration-recorder narration)))
+                (should-not (gethash root j-review-narrate--narrations))
+                (should (equal (last (j-review-test--types
+                                      (j-review-comments--read-log
+                                       (car (j-review-test--session-directories))))
+                                     4)
+                               '(comment clip narrate-stop finish))))
+            (j-review-end)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (let* ((root (car (j-review--repository directory)))
+                 (before (j-review-test--session-directories))
+                 (narration (progn (j-review-narrate-talk)
+                                   (gethash root j-review-narrate--narrations))))
+            (should (j-review-test--wait-for (lambda () (j-review-test--recording-p narration))))
+            (j-review-end)
+            (should-not (j-review-narrate--narration-recorder narration))
+            (should-not (gethash root j-review-narrate--narrations))
+            (should-not (gethash root j-review-comments--sessions))
+            (let ((new (cl-set-difference (j-review-test--session-directories) before :test #'equal)))
+              (should (= (length new) 1))
+              (should (equal (last (j-review-test--types (j-review-comments--read-log (car new))) 3)
+                             '(comment clip narrate-stop))))))))))
+
+(ert-deftest j-review-test-evil-narration-key ()
+  (skip-unless (locate-library "evil"))
+  (let ((directories (delq nil (mapcar (lambda (library)
+                                         (when-let* ((file (locate-library library)))
+                                           (file-name-directory file)))
+                                       '("evil" "goto-chg"))))
+        (gm '(with-temp-buffer
+               (j-review-mode)
+               (evil-local-mode 1)
+               (evil-normal-state)
+               (key-binding (kbd "gm")))))
+    (should (equal 0 (apply #'j-review-test--batch
+                            `(progn (require 'evil) (require 'j-review-narrate) (require 'j-review-evil)
+                                    (evil-mode 1)
+                                    (kill-emacs (if (eq ,gm 'j-review-narrate-talk) 0 1)))
+                            directories)))
+    (should (equal 0 (apply #'j-review-test--batch
+                            `(progn (require 'j-review-evil) (require 'evil) (evil-mode 1)
+                                    (require 'j-review-narrate)
+                                    (kill-emacs (if (eq ,gm 'j-review-narrate-talk) 0 1)))
+                            directories)))
+    (should (equal 0 (apply #'j-review-test--batch
+                            `(progn (require 'evil) (require 'j-review-evil) (evil-mode 1)
+                                    (kill-emacs (if (eq ,gm 'evil-middle-of-visual-line) 0 1)))
+                            directories)))))
 
 (ert-deftest j-review-test-readme-names-defined-symbols ()
   (let ((readme (expand-file-name "README.md" (file-name-directory (locate-library "j-review"))))
