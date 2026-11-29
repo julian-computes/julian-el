@@ -22,13 +22,16 @@
   root git-directory kind labels bases tip commits details start-branch)
 
 (cl-defstruct (j-review--commit (:constructor j-review--make-commit))
-  id parent merge subject body files)
+  id parent merge subject body files stats)
 
 (cl-defstruct (j-review--file (:constructor j-review--make-file))
   kind old-path new-path old-mode new-mode old-id new-id comparison)
 
 (cl-defstruct (j-review--comparison (:constructor j-review--make-comparison))
   kind hunks)
+
+(cl-defstruct (j-review--tree-node (:constructor j-review--make-tree-node))
+  kind name path index file children)
 
 (cl-defstruct (j-review--position (:constructor j-review--make-position (commit &optional file hunk)))
   commit file hunk)
@@ -225,6 +228,34 @@ Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
               files)))
     (vconcat (nreverse files))))
 
+(defun j-review--parse-numstat (bytes)
+  "Parse NUL-delimited Git `--numstat -z' BYTES into a vector of counts.
+Each element is (ADDED . REMOVED), or nil for a binary entry.  Return
+nil when BYTES does not match the expected numstat format."
+  (let ((fields (split-string bytes "\0" t))
+        stats
+        (valid t))
+    (while (and fields valid)
+      (let* ((entry (pop fields))
+             (tab1 (string-search "\t" entry))
+             (tab2 (and tab1 (string-search "\t" entry (1+ tab1)))))
+        (if (not tab2)
+            (setq valid nil)
+          (let ((added (substring entry 0 tab1))
+                (removed (substring entry (1+ tab1) tab2))
+                (path (substring entry (1+ tab2))))
+            ;; Renames and copies emit an empty path after the second tab,
+            ;; followed by two NUL-terminated paths.
+            (when (string-empty-p path)
+              (if (< (length fields) 2)
+                  (setq valid nil)
+                (setq fields (cddr fields))))
+            (when valid
+              (push (unless (or (equal added "-") (equal removed "-"))
+                      (cons (string-to-number added) (string-to-number removed)))
+                    stats))))))
+    (when valid (vconcat (nreverse stats)))))
+
 (defun j-review--commit-at (selection index)
   "Return details for the commit at INDEX in SELECTION, loading on demand."
   (let* ((id (aref (j-review--selection-commits selection) index))
@@ -239,13 +270,20 @@ Each entry is a list (ID SUBJECT AUTHOR RELATIVE-DATE)."
                      (arguments (if parent (list parent id) (list "--root" id)))
                      (raw (apply #'j-review--git-read root "diff-tree" "--no-commit-id"
                                  "--no-ext-diff" "--no-textconv" "--no-abbrev"
-                                 "--raw" "-r" "-M" "-z" arguments)))
+                                 "--raw" "-r" "-M" "-z" arguments))
+                     (numstat (apply #'j-review--git-read root "diff-tree" "--no-commit-id"
+                                     "--no-ext-diff" "--no-textconv"
+                                     "--numstat" "-r" "-M" "-z" arguments))
+                     (files (j-review--parse-files raw))
+                     (parsed-stats (j-review--parse-numstat numstat))
+                     (stats (when (and parsed-stats (= (length parsed-stats) (length files)))
+                              parsed-stats)))
           (puthash id (j-review--make-commit
                        :id id :parent parent :merge (not (null (cdr parent-ids)))
                        :subject (decode-coding-string (string-remove-suffix "\n" subject)
                                                       'utf-8-unix)
                        :body (string-trim (decode-coding-string (or body "") 'utf-8-unix))
-                       :files (j-review--parse-files raw))
+                       :files files :stats stats)
                    cache)))))
 
 (defun j-review--file-at (selection position)
@@ -298,16 +336,29 @@ Represent an absent side with an empty string."
       (delete-file left)
       (when right (delete-file right)))))
 
+(defun j-review--metadata-only-p (file)
+  "Return non-nil when FILE's metadata alone rules out a text diff."
+  (or (and (j-review--file-old-path file)
+           (not (j-review--regular-mode-p (j-review--file-old-mode file))))
+      (and (j-review--file-new-path file)
+           (not (j-review--regular-mode-p (j-review--file-new-mode file))))
+      (equal (j-review--file-old-id file) (j-review--file-new-id file))))
+
+(defun j-review--file-stats (commit file-index)
+  "Return (ADDED . REMOVED) line counts for FILE-INDEX in COMMIT, or nil.
+Return nil for binary, mode-only, rename-only, or non-regular files,
+or when line counts are unavailable."
+  (let ((stats (j-review--commit-stats commit))
+        (file (aref (j-review--commit-files commit) file-index)))
+    (when (and stats (not (j-review--metadata-only-p file)))
+      (aref stats file-index))))
+
 (defun j-review--comparison-for (selection file)
   "Return the comparison kind and hunk count of FILE in SELECTION."
   (or (j-review--file-comparison file)
       (setf (j-review--file-comparison file)
             (cond
-             ((or (and (j-review--file-old-path file)
-                       (not (j-review--regular-mode-p (j-review--file-old-mode file))))
-                  (and (j-review--file-new-path file)
-                       (not (j-review--regular-mode-p (j-review--file-new-mode file))))
-                  (equal (j-review--file-old-id file) (j-review--file-new-id file)))
+             ((j-review--metadata-only-p file)
               (j-review--make-comparison :kind 'metadata))
              (t
               (pcase-let ((`(,before . ,after) (j-review--file-bytes selection file)))
@@ -383,6 +434,54 @@ backward.  Return nil at the boundary."
       (replace-regexp-in-string "[[:cntrl:]]" (lambda (character) (format "\\x%02x" (aref character 0)))
                                 path t t)
     "(absent)"))
+
+(defun j-review--compact-tree (nodes)
+  "Reverse NODES and combine single-child directory chains."
+  (mapcar (lambda (node)
+            (if (eq (j-review--tree-node-kind node) 'file)
+                node
+              (let ((children (j-review--compact-tree (j-review--tree-node-children node)))
+                    (name (j-review--tree-node-name node))
+                    (path (j-review--tree-node-path node)))
+                (while (and (= (length children) 1)
+                            (eq (j-review--tree-node-kind (car children)) 'dir))
+                  (let ((child (car children)))
+                    (setq name (concat name "/" (j-review--tree-node-name child))
+                          path (j-review--tree-node-path child)
+                          children (j-review--tree-node-children child))))
+                (j-review--make-tree-node :kind 'dir :name name :path path :children children))))
+          (nreverse nodes)))
+
+(defun j-review--file-tree (files)
+  "Build a nested directory tree for FILES, a commit's file vector.
+Group each file by its new path, falling back to its old path.  Order
+children by first appearance in FILES and combine any directory whose
+only child is another directory."
+  (let ((root (j-review--make-tree-node :kind 'dir :name "" :path "")))
+    (dotimes (index (length files))
+      (let* ((file (aref files index))
+             (full-path (or (j-review--file-new-path file)
+                            (j-review--file-old-path file)))
+             (parts (split-string full-path "/"))
+             (parent root)
+             (prefix nil))
+        (while (cdr parts)
+          (let* ((segment (pop parts))
+                 (dir-path (if prefix (concat prefix "/" segment) segment))
+                 (existing (cl-find-if
+                            (lambda (child)
+                              (and (eq (j-review--tree-node-kind child) 'dir)
+                                   (equal (j-review--tree-node-name child) segment)))
+                            (j-review--tree-node-children parent))))
+            (unless existing
+              (setq existing (j-review--make-tree-node :kind 'dir :name segment :path dir-path))
+              (push existing (j-review--tree-node-children parent)))
+            (setq parent existing
+                  prefix dir-path)))
+        (push (j-review--make-tree-node :kind 'file :name (car parts) :path full-path
+                                        :index index :file file)
+              (j-review--tree-node-children parent))))
+    (j-review--compact-tree (j-review--tree-node-children root))))
 
 ;;; Get review context
 

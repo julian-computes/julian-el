@@ -2,9 +2,9 @@
 
 ## 1. File tree and line counts in the model
 
-- [ ] 1.1 Add `j-review--file-tree` in `j-review-model.el`. It takes a commit's file vector and returns nested directory and file nodes. It groups by new path, falling back to the old path, orders children by first appearance, and combines single-child directory chains. Verify with ERT tests for nesting, combining `a/b/`, a deletion, a rename across directories, and order matching the file vector.
-- [ ] 1.2 Add a `stats` slot to `j-review--commit`, loaded in `j-review--commit-at` from `git diff-tree --numstat -r -M -z` with the same arguments as the raw listing. Match entries by position, use nil for binary, and drop the vector on a length mismatch. Verify with ERT tests for a text change's counts, a binary file, a rename with edits, and a root commit.
-- [ ] 1.3 Add a helper that reports whether a file has line counts to show, using only the metadata check of `j-review--comparison-for` and never reading blobs. Verify with ERT tests that mode-only and rename-only changes have none and that no `diff` process runs.
+- [x] 1.1 Add `j-review--file-tree` in `j-review-model.el`. It takes a commit's file vector and returns nested directory and file nodes. It groups by new path, falling back to the old path, orders children by first appearance, and combines single-child directory chains. Verify with ERT tests for nesting, combining `a/b/`, a deletion, a rename across directories, and order matching the file vector.
+- [x] 1.2 Add a `stats` slot to `j-review--commit`, loaded in `j-review--commit-at` from `git diff-tree --numstat -r -M -z` with the same arguments as the raw listing. Match entries by position, use nil for binary, and drop the vector on a length mismatch. Verify with ERT tests for a text change's counts, a binary file, a rename with edits, and a root commit.
+- [x] 1.3 Add a helper that reports whether a file has line counts to show, using only the metadata check of `j-review--comparison-for` and never reading blobs. Verify with ERT tests that mode-only and rename-only changes have none and that no `diff` process runs.
 
 ## 2. Sidebar window and rendering
 
