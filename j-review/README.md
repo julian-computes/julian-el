@@ -48,6 +48,7 @@ Pass `--socket-name NAME` before `--eval` to select a named server. The expressi
 | `C-c r }`, `C-c r {` | Next or previous commit |
 | `C-c r f`, `C-c r c`, `C-c r r` | File, commit, or range context |
 | `C-c r o` | Show the overview, or return to the review layout |
+| `C-c r s` | Toggle the file tree sidebar |
 | `C-c r a` | Amend the reviewed commit with staged edits |
 | `C-c r h` | Hide the review and restore the previous layout |
 | `C-c r q` | End the review |
@@ -99,6 +100,16 @@ If a rewrite fails, the reported `refs/j-review/rewrite-…/` prefix identifies 
 `j-review-after-rewrite-hook` receives one plist per published rewrite. It includes `:repository-root`, `:branch` as a fully qualified local ref, `:old-tip`, `:new-tip`, and `:mapping` as an ordered alist of old and new commit IDs. The mapping includes all replayed successors. Hook handlers run after the branch and logical review state have been updated.
 
 Checkout and rewrite checks were verified with Git 2.50.1 and Magit 4.7.1.
+
+## Sidebar
+
+The sidebar lists commits oldest first and nests each commit's changed files by directory. It opens the current commit and follows the current file as you move through the review. File rows show the Git status letter and line counts when available. Renames and copies show both names. With `j-review-notes-mode` enabled, `✎` marks commits with a note summary and files with their own note section.
+
+Press `RET` or click to jump to a commit or file, or to fold a directory. `TAB` folds and unfolds commits and directories. Use `n` and `p` to move between rows. With `j-review-evil`, these keys also work in normal state, and `q` hides the review while `o` opens the overview. Folds survive hiding and resuming.
+
+Use `C-c r s` or the Sidebar action in the review menu to toggle the sidebar for the current review. Set `j-review-sidebar` to nil to start reviews with it hidden, or set `j-review-sidebar-width` to change the default 30-column width. The sidebar is omitted from narrow frames and the full-frame overview.
+
+Other libraries can add markers through `j-review-sidebar-annotation-functions`. Each function receives a plist with `:repository-root` and `:commit-id`, plus `:old-path` and `:new-path` for file rows. Return a short string or nil. Run `M-x j-review-refresh-context` to refresh the markers after the underlying data changes.
 
 ## Read review context
 

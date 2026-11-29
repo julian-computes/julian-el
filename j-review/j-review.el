@@ -123,8 +123,8 @@ Use the review prefix to move, change context, hide, or end the review.")
   "TAB" #'j-review-sidebar-fold
   "<tab>" #'j-review-sidebar-fold
   "<mouse-1>" #'j-review-sidebar-click
-  "n" #'next-line
-  "p" #'previous-line)
+  "n" #'j-review-sidebar-next-row
+  "p" #'j-review-sidebar-previous-row)
 
 (define-derived-mode j-review-sidebar-mode j-review-mode "j-review sidebar"
   "Major mode for the review's file tree sidebar."
@@ -162,6 +162,13 @@ review.  A function that signals an error is reported and skipped.")
 Each is called with the review's checkout root and returns a string or
 nil.  The header shows the non-nil strings joined by spaces.  Call
 `force-mode-line-update' to show a change before the next move.")
+
+(defvar j-review-sidebar-annotation-functions nil
+  "Functions that append short strings to sidebar commit and file rows.
+Each is called with a plist containing `:repository-root' and
+`:commit-id'.  File rows also have `:old-path' and `:new-path'.
+Return a string or nil.  Results are cached until the context changes
+or `j-review-refresh-context' is called.")
 
 ;;; Get review context
 
@@ -551,6 +558,19 @@ Follow a commit or a path to review it."
       (j-review--draw-sidebar (j-review--entry-view entry) session (j-review--session-position session))
       (goto-char (point-min))
       (forward-line (1- line)))))
+
+(defun j-review-sidebar-next-row (count)
+  "Move COUNT rows forward in the sidebar."
+  (interactive "p")
+  (beginning-of-line)
+  (forward-line count)
+  (when (and (eobp) (not (bobp)))
+    (forward-line -1)))
+
+(defun j-review-sidebar-previous-row (count)
+  "Move COUNT rows backward in the sidebar."
+  (interactive "p")
+  (j-review-sidebar-next-row (- count)))
 
 (defun j-review-toggle-sidebar ()
   "Toggle the file tree sidebar for the visible review."

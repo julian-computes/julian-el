@@ -23,11 +23,11 @@
 
 ## 4. Row annotations and notes markers
 
-- [ ] 4.1 Add `j-review-sidebar-annotation-functions` to `j-review.el`, called per commit and file row under `condition-case`, with results cached on the view by context generation and commit ID. Verify with ERT tests that an annotation appears after the row, that a failing function is reported once and skipped, and that `j-review-refresh-context` calls functions again.
-- [ ] 4.2 Register a notes annotation in `j-review-notes-mode` that marks commits with a note summary and files with a `## File:` section by new or old path. Disabling the mode removes it. Verify with ERT tests that only the noted file and commit show the marker, and that no marker shows with the mode off.
+- [x] 4.1 Add `j-review-sidebar-annotation-functions` to `j-review.el`, called per commit and file row under `condition-case`, with results cached on the view by context generation and commit ID. Verify with ERT tests that an annotation appears after the row, that a failing function is reported once and skipped, and that `j-review-refresh-context` calls functions again.
+- [x] 4.2 Register a notes annotation in `j-review-notes-mode` that marks commits with a note summary and files with a `## File:` section by new or old path. Disabling the mode removes it. Verify with ERT tests that only the noted file and commit show the marker, and that no marker shows with the mode off.
 
 ## 5. Documentation and checks
 
-- [ ] 5.1 Add a "Sidebar" section to `j-review/README.md`. Cover its contents, folding, keys including `C-c r s` and the Evil keys, the two options, narrow frames, the overview, and the annotation hook. Add `C-c r s` to the movement table. Verify that each documented command, key, and variable exists.
-- [ ] 5.2 Run `make -C j-review check PACKAGE_LINT_DIR=…` and verify that Checkdoc, package-lint, byte compilation, and ERT all pass.
-- [ ] 5.3 Open a review of this repository in a running Emacs and check the sidebar by hand. Check that it survives Ediff hunk movement, follows `]`, jumps on click, and toggles. Record the result in the task.
+- [x] 5.1 Add a "Sidebar" section to `j-review/README.md`. Cover its contents, folding, keys including `C-c r s` and the Evil keys, the two options, narrow frames, the overview, and the annotation hook. Add `C-c r s` to the movement table. Verify that each documented command, key, and variable exists.
+- [x] 5.2 Run `make -C j-review check PACKAGE_LINT_DIR=…` and verify that Checkdoc, package-lint, byte compilation, and ERT all pass. ERT reported 83 passes and one opt-in Magit test skipped.
+- [x] 5.3 Open a review of this repository in a running Emacs and check the sidebar by hand. Check that it survives Ediff hunk movement, follows `]`, jumps on click, and toggles. In graphical Emacs, a historical review of `4ef35ec..c714ec4` kept the sidebar through hunk movement, followed `C-c r ]`, jumped on a mouse event at a file row, and toggled without changing focus.

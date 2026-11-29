@@ -1185,6 +1185,7 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                 (should (equal (j-review--session-position session) (j-review--make-position 0 1 0)))
                 (execute-kbd-macro (kbd "C-c r p"))
                 (should (equal (j-review--session-position session) (j-review--make-position 0 0 1))))
+            (repeat-exit)
             (repeat-mode (if repeat-was 1 -1))
             (j-review-end)))))))
 
@@ -3068,8 +3069,11 @@ EOF
               (j-review-test--sidebar-goto view "another file")
               (call-interactively (key-binding (kbd "TAB")))
               (should (string-match-p "new\\.el" (buffer-string)))
+              (should (eq (key-binding (kbd "n")) #'j-review-sidebar-next-row))
               (call-interactively (key-binding (kbd "n")))
-              (should (eq (plist-get (get-text-property (point) 'j-review-sidebar-node) :kind) 'file))
+              (should (equal (get-text-property (point) 'j-review-sidebar-node)
+                             '(:kind file :commit 1 :file 0)))
+              (should (eq (key-binding (kbd "p")) #'j-review-sidebar-previous-row))
               (call-interactively (key-binding (kbd "p")))
               (call-interactively (key-binding (kbd "TAB")))
               (should-not (string-match-p "new\\.el" (buffer-string)))
@@ -3136,6 +3140,68 @@ EOF
                     (should-not (j-review--visible-entry (selected-frame))))
                 (j-review-end)))))
       (unless evil-was (evil-mode -1)))))
+
+(ert-deftest j-review-test-sidebar-annotations ()
+  (j-review-test--with-repo
+    (let* ((base (j-review-test--sidebar-fixture))
+           (j-review-sidebar-width 24)
+           (calls 0)
+           (failures 0)
+           (j-review-sidebar-annotation-functions
+            (list (lambda (_) (error "Broken provider"))
+                  (lambda (request)
+                    (cl-incf calls)
+                    (should (equal (plist-get request :repository-root)
+                                   (car (j-review--repository directory))))
+                    (unless (plist-member request :new-path) "mark"))
+                  (lambda (_) "+"))))
+      (save-window-excursion
+        (cl-letf (((symbol-function 'message)
+                   (lambda (format &rest _)
+                     (when (equal format "j-review sidebar annotation failed: %s")
+                       (cl-incf failures)))))
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((entry (j-review--visible-entry (selected-frame)))
+                     (view (j-review--entry-view entry))
+                     (buffer (window-buffer (j-review--view-sidebar view)))
+                     (first-calls calls))
+                (with-current-buffer buffer
+                  (should (string-match-p "nested mark \\+\n" (buffer-string))))
+                (should (= failures 1))
+                (j-review-next-hunk)
+                (should (= calls first-calls))
+                (should (= failures 1))
+                (j-review-refresh-context)
+                (should (= calls (* 2 first-calls)))
+                (should (= failures 2)))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-sidebar-notes ()
+  (j-review-test--with-repo
+    (let ((base (j-review-test--sidebar-fixture))
+          (j-review-sidebar-width 26)
+          (j-review-sidebar-annotation-functions nil)
+          (j-review--context-providers nil)
+          (j-review-notes-mode nil))
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m"
+                          "Summary\n\n## File: a/b/c.el\nFile note." "HEAD~2")
+      (save-window-excursion
+        (j-review-notes-mode 1)
+        (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+        (unwind-protect
+            (let* ((entry (j-review--visible-entry (selected-frame)))
+                   (view (j-review--entry-view entry))
+                   (buffer (window-buffer (j-review--view-sidebar view))))
+              (with-current-buffer buffer
+                (should (= 2 (how-many "✎" (point-min) (point-max))))
+                (should (string-match-p "nested ✎\n" (buffer-string)))
+                (should (string-match-p "c\\.el ✎ " (buffer-string))))
+              (j-review-notes-mode -1)
+              (j-review-refresh-context)
+              (with-current-buffer buffer
+                (should-not (string-match-p "✎" (buffer-string)))))
+          (j-review-end))))))
 
 (ert-deftest j-review-test-file-tree ()
   (let* ((files (vector

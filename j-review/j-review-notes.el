@@ -152,6 +152,25 @@ Run Git only when SECTIONS is non-nil."
            (cdr (or (assoc (plist-get request :new-path) (cdr sections))
                     (assoc (plist-get request :old-path) (cdr sections))))))))))
 
+(defun j-review--notes-sidebar-annotation (request)
+  "Return a marker when the sidebar row in REQUEST has a note."
+  (let* ((id (plist-get request :commit-id))
+         (cache j-review--sidebar-annotation-cache)
+         (key (cons 'j-review-notes id))
+         (cached (gethash key cache 'missing))
+         (sections (if (eq cached 'missing)
+                       (puthash key
+                                (when-let* ((note (j-review--note (plist-get request :repository-root) id)))
+                                  (j-review--notes-sections note))
+                                cache)
+                     cached)))
+    (when (and sections
+               (if (plist-member request :new-path)
+                   (or (assoc (plist-get request :new-path) (cdr sections))
+                       (assoc (plist-get request :old-path) (cdr sections)))
+                 (not (string-empty-p (car sections)))))
+      "✎")))
+
 ;;; Edit the change story
 
 (defvar-local j-review--story-target nil
@@ -296,12 +315,16 @@ Signal `j-review-error' when the selection is invalid or empty."
 (define-minor-mode j-review-notes-mode
   "Show Git notes from `j-review-notes-ref' as review context.
 A note on a commit starts with a summary for commit and range context.
-Each later \"## File: PATH\" section is the file context for PATH."
+Each later \"## File: PATH\" section is the file context for PATH.
+Mark commits with a summary and files with a section in the sidebar."
   :global t
   :group 'j-review
   (if j-review-notes-mode
-      (j-review-register-context-provider 'j-review-notes "Review notes" '(file commit range)
-                                          #'j-review--notes-context)
+      (progn
+        (add-hook 'j-review-sidebar-annotation-functions #'j-review--notes-sidebar-annotation)
+        (j-review-register-context-provider 'j-review-notes "Review notes" '(file commit range)
+                                            #'j-review--notes-context))
+    (remove-hook 'j-review-sidebar-annotation-functions #'j-review--notes-sidebar-annotation)
     (j-review-unregister-context-provider 'j-review-notes)))
 
 (provide 'j-review-notes)

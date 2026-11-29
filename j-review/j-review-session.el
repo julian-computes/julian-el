@@ -21,6 +21,7 @@
 (defvar j-review-header-functions)
 (defvar j-review-sidebar)
 (defvar j-review-sidebar-width)
+(defvar j-review-sidebar-annotation-functions)
 (declare-function j-review-mode "j-review" ())
 (declare-function j-review-sidebar-mode "j-review" ())
 (declare-function j-review-view-mode "j-review" (&optional arg))
@@ -37,7 +38,8 @@
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
   frame configuration buffers control header left right context window-buffers file
-  source source-tick dirty-source context-key context-results overview sidebar sidebar-buffer)
+  source source-tick dirty-source context-key context-results overview sidebar sidebar-buffer
+  sidebar-annotation-key sidebar-annotation-cache sidebar-annotation-errors)
 
 (cl-defstruct (j-review--entry (:constructor j-review--make-entry))
   session view checkout)
@@ -535,15 +537,58 @@ Use COMMIT, FILE, COMPARISON, and CHECKOUT for status details."
 
 ;;; Show the file tree sidebar
 
-(defun j-review--sidebar-row (node label &optional current counts)
-  "Insert a sidebar row with NODE properties, LABEL, and optional COUNTS.
+(defvar j-review--sidebar-annotation-cache nil
+  "Cache available to annotation providers while drawing a sidebar.")
+
+(defun j-review--sidebar-prepare-annotations (view root)
+  "Prepare VIEW's cached row annotations for repository ROOT."
+  (let ((key (list root j-review--context-generation j-review-sidebar-annotation-functions)))
+    (unless (equal key (j-review--view-sidebar-annotation-key view))
+      (setf (j-review--view-sidebar-annotation-key view) key
+            (j-review--view-sidebar-annotation-cache view) (make-hash-table :test #'equal)
+            (j-review--view-sidebar-annotation-errors view) (make-hash-table :test #'eq)))))
+
+(defun j-review--sidebar-annotation (view commit &optional file-index)
+  "Return VIEW's annotation for COMMIT or FILE-INDEX in COMMIT."
+  (when j-review-sidebar-annotation-functions
+    (let* ((id (j-review--commit-id commit))
+           (key (cons id file-index))
+           (j-review--sidebar-annotation-cache (j-review--view-sidebar-annotation-cache view))
+           (cached (gethash key j-review--sidebar-annotation-cache 'missing)))
+      (if (not (eq cached 'missing))
+          cached
+        (let* ((file (and file-index (aref (j-review--commit-files commit) file-index)))
+               (request (append (list :repository-root default-directory :commit-id id)
+                                (when file (list :old-path (j-review--file-old-path file)
+                                                 :new-path (j-review--file-new-path file)))))
+               (errors (j-review--view-sidebar-annotation-errors view))
+               strings)
+          (run-hook-wrapped
+           'j-review-sidebar-annotation-functions
+           (lambda (function)
+             (condition-case failure
+                 (let ((value (funcall function (j-review--copy-context-value request))))
+                   (when (and (stringp value) (not (string-blank-p value)))
+                     (push (replace-regexp-in-string "[\r\n]+" " " value) strings)))
+               (error
+                (unless (gethash function errors)
+                  (puthash function t errors)
+                  (message "j-review sidebar annotation failed: %s" (error-message-string failure)))))
+             nil))
+          (puthash key (and strings (string-join (nreverse strings) " "))
+                   j-review--sidebar-annotation-cache))))))
+
+(defun j-review--sidebar-row (node label &optional current counts annotation)
+  "Insert a sidebar row with NODE properties and LABEL.
+Append COUNTS and ANNOTATION when supplied.
 Highlight the row when CURRENT is non-nil.  Return its start."
-  (let ((start (point)))
-    (when counts
-      (let ((width (window-body-width (get-buffer-window (current-buffer)))))
-        (setq label (truncate-string-to-width label (max 1 (- width (string-width counts) 1))
-                                              nil nil t))))
-    (insert label)
+  (let* ((start (point))
+         (suffix (and annotation (concat " " annotation))))
+    (when (or counts suffix)
+      (let* ((width (window-body-width (get-buffer-window (current-buffer))))
+             (reserved (+ (if counts (1+ (string-width counts)) 0) (string-width (or suffix "")))))
+        (setq label (truncate-string-to-width label (max 1 (- width reserved)) nil nil t))))
+    (insert label (or suffix ""))
     (when counts
       (insert (propertize " " 'display `(space :align-to (- right ,(string-width counts))))
               counts))
@@ -573,8 +618,8 @@ Highlight the row when CURRENT is non-nil.  Return its start."
                           (j-review--label-path name)))
               (j-review--label-path name)))))
 
-(defun j-review--sidebar-files (nodes depth index commit folded current-file)
-  "Insert file tree NODES at DEPTH for COMMIT at INDEX.
+(defun j-review--sidebar-files (view nodes depth index commit folded current-file)
+  "Insert VIEW's file tree NODES at DEPTH for COMMIT at INDEX.
 Use FOLDED and CURRENT-FILE to choose visible rows and return the
 position of the highlighted file or its nearest visible ancestor."
   (let ((indent (make-string (* depth 2) ?\s))
@@ -593,7 +638,7 @@ position of the highlighted file or its nearest visible ancestor."
                        current)))
             (if closed
                 (when current (setq target row))
-              (when-let* ((child (j-review--sidebar-files (j-review--tree-node-children node)
+              (when-let* ((child (j-review--sidebar-files view (j-review--tree-node-children node)
                                                          (1+ depth) index commit folded current-file)))
                 (setq target child))))
         (let* ((file-index (j-review--tree-node-index node))
@@ -603,7 +648,8 @@ position of the highlighted file or its nearest visible ancestor."
                                           " " (propertize (format "−%d" (cdr stats)) 'face 'diff-removed))))
                (row (j-review--sidebar-row (list :kind 'file :commit index :file file-index)
                                             (concat indent (j-review--sidebar-file-label node))
-                                            current counts)))
+                                            current counts
+                                            (j-review--sidebar-annotation view commit file-index))))
           (when current (setq target row)))))
     target))
 
@@ -620,6 +666,7 @@ position of the highlighted file or its nearest visible ancestor."
                                        (or (j-review--file-new-path file) (j-review--file-old-path file)))))
          target)
     (with-current-buffer (window-buffer window)
+      (j-review--sidebar-prepare-annotations view default-directory)
       (let ((inhibit-read-only t))
         (remove-overlays)
         (erase-buffer)
@@ -632,11 +679,11 @@ position of the highlighted file or its nearest visible ancestor."
                                               (format "%s %.7s %s" (if closed "▸" "▾")
                                                       (j-review--commit-id commit)
                                                       (j-review--commit-subject commit))
-                                              current)))
+                                              current nil (j-review--sidebar-annotation view commit))))
             (when current (setq target row))
             (unless closed
               (if-let* ((tree (j-review--file-tree (j-review--commit-files commit))))
-                  (when-let* ((child (j-review--sidebar-files tree 1 index commit folded
+                  (when-let* ((child (j-review--sidebar-files view tree 1 index commit folded
                                                               (and current current-file))))
                     (setq target child))
                 (j-review--sidebar-row (list :kind 'empty :commit index)
@@ -1590,12 +1637,15 @@ Commit IDs and paths are buttons that move the review there."
          (position (j-review--session-position session))
          (view (j-review--entry-view entry)))
     (if refresh
-        (setf (j-review--view-context-key view) nil)
+        (setf (j-review--view-context-key view) nil
+              (j-review--view-sidebar-annotation-key view) nil)
       (setf (j-review--session-context-scope session) scope))
     (if (j-review--view-windows-current-p view)
-        (j-review--show-context view session
-                                (j-review--commit-at selection (j-review--position-commit position))
-                                (j-review--file-at selection position))
+        (progn
+          (j-review--show-context view session
+                                  (j-review--commit-at selection (j-review--position-commit position))
+                                  (j-review--file-at selection position))
+          (when refresh (j-review--sync-sidebar view session position)))
       (j-review--show entry (selected-frame)))))
 
 (defun j-review--walk (selection position unit direction count)

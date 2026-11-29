@@ -73,8 +73,8 @@
     (kbd "<return>") #'j-review-sidebar-select
     (kbd "TAB") #'j-review-sidebar-fold
     (kbd "<tab>") #'j-review-sidebar-fold
-    "n" #'next-line
-    "p" #'previous-line)
+    "n" #'j-review-sidebar-next-row
+    "p" #'j-review-sidebar-previous-row)
   (setq j-review-evil--bound t)
   (j-review-evil--bind-libraries)
   (add-hook 'after-load-functions #'j-review-evil--bind-libraries)
