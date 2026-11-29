@@ -28,7 +28,7 @@
   kind old-path new-path old-mode new-mode old-id new-id comparison)
 
 (cl-defstruct (j-review--comparison (:constructor j-review--make-comparison))
-  kind hunks)
+  kind hunks ranges)
 
 (cl-defstruct (j-review--tree-node (:constructor j-review--make-tree-node))
   kind name path index file children)
@@ -309,7 +309,11 @@ Represent an absent side with an empty string."
             ""))))
 
 (defun j-review--native-hunks (before after)
-  "Return the before and after line anchors from `diff' on BEFORE and AFTER."
+  "Return the line anchors and ranges from `diff' on BEFORE and AFTER.
+The result is (ANCHORS . RANGES), two vectors with one element per hunk.
+An anchor is (OLD-START . NEW-START).  A range is a list (OLD-START
+OLD-END NEW-START NEW-END) of inclusive line numbers, where an end
+before its start marks a side with no lines."
   (let ((left (make-temp-file "j-review-before-"))
         right
         (coding-system-for-write 'no-conversion))
@@ -323,16 +327,23 @@ Represent an absent side with an empty string."
               (unless (memq status '(0 1))
                 (j-review--fail 'diff-error "diff could not compare the historical blobs")))
             (goto-char (point-min))
-            (let (hunks)
+            (let (hunks ranges)
               (while (re-search-forward
-                      "^\\([0-9]+\\)\\(?:,[0-9]+\\)?\\([acd]\\)\\([0-9]+\\)" nil t)
-                (let ((left (string-to-number (match-string 1)))
-                      (right (string-to-number (match-string 3)))
-                      (kind (aref (match-string 2) 0)))
-                  (push (cons (+ left (if (= kind ?a) 1 0))
-                              (+ right (if (= kind ?d) 1 0)))
-                        hunks)))
-              (vconcat (nreverse hunks)))))
+                      (concat "^\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\([acd]\\)"
+                              "\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?$")
+                      nil t)
+                (let* ((left (string-to-number (match-string 1)))
+                       (left-end (if (match-string 2) (string-to-number (match-string 2)) left))
+                       (right (string-to-number (match-string 4)))
+                       (right-end (if (match-string 5) (string-to-number (match-string 5)) right))
+                       (kind (aref (match-string 3) 0))
+                       (old-start (+ left (if (= kind ?a) 1 0)))
+                       (new-start (+ right (if (= kind ?d) 1 0))))
+                  (push (cons old-start new-start) hunks)
+                  (push (list old-start (if (= kind ?a) left left-end)
+                              new-start (if (= kind ?d) right right-end))
+                        ranges)))
+              (cons (vconcat (nreverse hunks)) (vconcat (nreverse ranges))))))
       (delete-file left)
       (when right (delete-file right)))))
 
@@ -364,8 +375,9 @@ or when line counts are unavailable."
               (pcase-let ((`(,before . ,after) (j-review--file-bytes selection file)))
                 (if (or (string-search "\0" before) (string-search "\0" after))
                     (j-review--make-comparison :kind 'binary)
-                  (j-review--make-comparison
-                   :kind 'text :hunks (j-review--native-hunks before after)))))))))
+                  (let ((hunks (j-review--native-hunks before after)))
+                    (j-review--make-comparison :kind 'text :hunks (car hunks)
+                                               :ranges (cdr hunks))))))))))
 
 ;;; Move through the review
 
@@ -503,6 +515,32 @@ only child is another directory."
      (list :old-path (j-review--file-old-path file)
            :new-path (j-review--file-new-path file)
            :change-kind (j-review--file-kind file)))))
+
+(defun j-review--event-position (selection position)
+  "Describe POSITION in SELECTION as a plist for review event listeners.
+The plist has the commit's index, ID, and subject, the file's index,
+paths, and kind, and the hunk's index with its old and new line ranges
+as (START . END) conses.  File fields are nil for a commit without
+changed files, and hunk fields are nil at a file-level stop."
+  (let* ((index (j-review--position-commit position))
+         (commit (j-review--commit-at selection index))
+         (file (j-review--file-at selection position))
+         (hunk (j-review--position-hunk position))
+         (comparison (and file (j-review--comparison-for selection file)))
+         (range (and hunk (aref (j-review--comparison-ranges comparison) hunk))))
+    (list :commit-index index
+          :commit-count (length (j-review--selection-commits selection))
+          :commit-id (j-review--commit-id commit)
+          :subject (j-review--commit-subject commit)
+          :file-index (j-review--position-file position)
+          :file-count (length (j-review--commit-files commit))
+          :old-path (and file (j-review--file-old-path file))
+          :new-path (and file (j-review--file-new-path file))
+          :change-kind (and file (j-review--file-kind file))
+          :hunk hunk
+          :hunk-count (and comparison (length (j-review--comparison-hunks comparison)))
+          :old-lines (and range (cons (nth 0 range) (nth 1 range)))
+          :new-lines (and range (cons (nth 2 range) (nth 3 range))))))
 
 (defun j-review--copy-context-value (value)
   "Copy mutable parts of VALUE before passing it to a context provider."

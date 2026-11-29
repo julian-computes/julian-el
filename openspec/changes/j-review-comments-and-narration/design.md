@@ -117,7 +117,7 @@ The core adds `(:eval (j-review--header-extras))` to the review header, joining 
 
 - On load, comments binds `;`, `t`, and `T` in `j-review-command-map` and adds a "Comment" group to `j-review--actions` with `transient-append-suffix`.
 - Narrate binds `m` and `M` and adds a "Narrate" group the same way.
-- `j-review-evil.el` has one `with-eval-after-load` block per optional library. The narrate block binds `gm` in the read-only and source maps, the same way the movement keys are bound. Comments gets no Evil key, because `gc` is the comment operator in Doom and evil-commentary.
+- `j-review-evil.el` has a table with one entry per optional library. It binds an entry's keys once Evil is set up and the library is loaded, checking again from `after-load-functions`, because package-lint rejects `with-eval-after-load` in packages. The narrate entry binds `gm` in the read-only and source maps, the same way the movement keys are bound. Comments gets no Evil key, because `gc` is the comment operator in Doom and evil-commentary.
 
 ## Risks / Trade-offs
 

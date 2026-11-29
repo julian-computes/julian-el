@@ -17,6 +17,8 @@
 (defvar j-review-mode-map)
 (defvar j-review--context-map)
 (defvar j-review-after-rewrite-hook)
+(defvar j-review-event-functions)
+(defvar j-review-header-functions)
 (declare-function j-review-mode "j-review" ())
 (declare-function j-review-view-mode "j-review" (&optional arg))
 
@@ -25,7 +27,7 @@
 (declare-function magit-status-setup-buffer "ext:magit-status" (&optional directory))
 
 (cl-defstruct (j-review--session (:constructor j-review--make-session))
-  selection position (context-scope 'file))
+  selection position (context-scope 'file) shown)
 
 (cl-defstruct (j-review--view (:constructor j-review--make-view))
   frame configuration buffers control header left right context window-buffers file
@@ -57,6 +59,98 @@
     (with-temp-buffer
       (let ((status (apply #'process-file "git" nil (list t t) nil arguments)))
         (cons status (string-trim-right (buffer-string)))))))
+
+;;; Report review events
+
+(defun j-review--run-listeners (hook label event)
+  "Call each function on HOOK with a copy of EVENT.
+Report a failing function with LABEL and continue with the rest."
+  (run-hook-wrapped hook
+                    (lambda (function)
+                      (condition-case failure
+                          (funcall function (copy-tree event))
+                        (error (message "j-review %s failed: %s" label
+                                        (error-message-string failure))))
+                      nil)))
+
+(defun j-review--report (entry type &optional position &rest fields)
+  "Report a review event of TYPE for ENTRY with extra FIELDS.
+POSITION defaults to the session's saved position.  Do nothing when
+`j-review-event-functions' is empty."
+  (when j-review-event-functions
+    (condition-case failure
+        (let* ((session (j-review--entry-session entry))
+               (selection (j-review--session-selection session)))
+          (j-review--run-listeners
+           'j-review-event-functions "event listener"
+           (append (list :type type
+                         :repository-root (j-review--selection-root selection)
+                         :position (j-review--event-position
+                                    selection (or position (j-review--session-position session))))
+                   fields)))
+      (error (message "j-review could not report a %s event: %s" type
+                      (error-message-string failure))))))
+
+(defun j-review--report-move (entry position)
+  "Report a move of ENTRY to POSITION unless that position was last shown."
+  (let* ((session (j-review--entry-session entry))
+         (selection (j-review--session-selection session))
+         (shown (list (aref (j-review--selection-commits selection)
+                            (j-review--position-commit position))
+                      (copy-j-review--position position))))
+    (unless (equal shown (j-review--session-shown session))
+      (setf (j-review--session-shown session) shown)
+      (j-review--report entry 'move position))))
+
+(defvar j-review--source-window)
+
+(defvar-local j-review--edit-ranges nil
+  "Marker pairs around the text changed in this live source since saving.")
+
+(defun j-review--collect-edit (begin end _length)
+  "Remember the lines between BEGIN and END for the next `edit' event."
+  (when j-review-event-functions
+    (save-excursion
+      ;; Text that ends with a newline changes no line after it.
+      (goto-char end)
+      (when (and (> end begin) (bolp))
+        (backward-char))
+      (let ((stop (copy-marker (line-end-position) t)))
+        (goto-char begin)
+        (push (cons (copy-marker (line-beginning-position)) stop) j-review--edit-ranges)))))
+
+(defun j-review--edit-line-ranges ()
+  "Return the merged (START . END) lines in `j-review--edit-ranges'."
+  (let (merged)
+    (dolist (range (sort (mapcar (lambda (pair)
+                                   (cons (line-number-at-pos (car pair) t)
+                                         (line-number-at-pos (max (car pair) (cdr pair)) t)))
+                                 j-review--edit-ranges)
+                         (lambda (a b) (< (car a) (car b)))))
+      (if (and merged (<= (car range) (1+ (cdar merged))))
+          (setcdr (car merged) (max (cdr range) (cdar merged)))
+        (push (cons (car range) (cdr range)) merged)))
+    (nreverse merged)))
+
+(defun j-review--clear-edit-ranges ()
+  "Forget the edits collected in this buffer."
+  (dolist (pair j-review--edit-ranges)
+    (set-marker (car pair) nil)
+    (set-marker (cdr pair) nil))
+  (setq j-review--edit-ranges nil))
+
+(defun j-review--report-edit ()
+  "Report the edits saved in this live source as one `edit' event."
+  (let ((ranges (save-restriction (widen) (j-review--edit-line-ranges))))
+    (j-review--clear-edit-ranges)
+    (when-let* ((ranges)
+                (window j-review--source-window)
+                (entry (and (window-live-p window)
+                            (j-review--visible-entry (window-frame window))))
+                (view (j-review--entry-view entry))
+                (file (j-review--view-file view)))
+      (j-review--report entry 'edit nil
+                        :path (j-review--file-new-path file) :ranges ranges))))
 
 ;;; Show the review
 
@@ -124,7 +218,10 @@ non-nil, use the language mode for that file name relative to ROOT."
       (with-current-buffer source
         (kill-local-variable 'j-review--source-window)
         (run-hooks 'j-review--source-change-hook)
-        (remove-hook 'after-change-functions #'j-review--notice-live-edit t)))
+        (remove-hook 'after-change-functions #'j-review--notice-live-edit t)
+        (remove-hook 'after-change-functions #'j-review--collect-edit t)
+        (remove-hook 'after-save-hook #'j-review--report-edit t)
+        (j-review--clear-edit-ranges)))
     (when (buffer-live-p control)
       (j-review--preserve-source-settings
        source
@@ -287,7 +384,9 @@ Use ROOT as the default directory of the context buffer."
       (with-current-buffer source
         (setq-local j-review--source-window (j-review--view-right view))
         (run-hooks 'j-review--source-change-hook)
-        (add-hook 'after-change-functions #'j-review--notice-live-edit nil t)))
+        (add-hook 'after-change-functions #'j-review--notice-live-edit nil t)
+        (add-hook 'after-change-functions #'j-review--collect-edit nil t)
+        (add-hook 'after-save-hook #'j-review--report-edit nil t)))
     (when bytes
       (cl-mapc (lambda (buffer path)
                  (when (and path (not (eq buffer source)))
@@ -352,7 +451,21 @@ Use COMMIT, FILE, COMPARISON, and CHECKOUT for status details."
       (insert (propertize (j-review--header selection position commit file comparison checkout view)
                           'face 'bold))
       (goto-char (point-min))
-      (set-buffer-modified-p nil))))
+      (set-buffer-modified-p nil))
+    (setq-local header-line-format
+                (and j-review-header-functions '(:eval (j-review--header-extras))))))
+
+(defun j-review--header-extras ()
+  "Return the strings of `j-review-header-functions' for this header buffer."
+  (let ((root default-directory)
+        strings)
+    (run-hook-wrapped 'j-review-header-functions
+                      (lambda (function)
+                        (when-let* ((string (ignore-errors (funcall function root))))
+                          (when (stringp string) (push string strings)))
+                        nil))
+    (when strings
+      (concat "   " (string-replace "%" "%%" (string-join (nreverse strings) "   "))))))
 
 (defun j-review--notice-live-edit (&rest _)
   "Mark the current source comparison dirty after an edit."
@@ -475,6 +588,14 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
       (setf (j-review--view-configuration view) nil
             (j-review--view-overview view) nil))))
 
+(defun j-review--resume-view (entry frame)
+  "Show ENTRY in FRAME and report a resume when its layout was hidden."
+  (let* ((view (j-review--entry-view entry))
+         (hidden (not (and view (j-review--view-configuration view)))))
+    (j-review--show entry frame)
+    (when hidden
+      (j-review--report entry 'resume))))
+
 (defun j-review--frame-deleted (frame)
   "Release the review layout owned by FRAME before it closes."
   (when-let* ((entry (j-review--visible-entry frame)))
@@ -513,7 +634,8 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
                 (j-review-error (message "%s" (nth 2 failure)))))
             (j-review--update-view view entry (or position (j-review--session-position session)))
             (when (j-review--view-overview view)
-              (j-review--show-overview view session)))
+              (j-review--show-overview view session))
+            (j-review--report-move entry (or position (j-review--session-position session))))
         (error
          (j-review--hide-view entry)
          (if (eq (car error-data) 'j-review-error)
@@ -950,19 +1072,17 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
                   (and anchor (or (null hunks) (zerop (length hunks))
                                   (not (equal anchor (aref hunks (j-review--position-hunk next))))))))))))
 
-(defun j-review--notify-rewrite (root rewrite candidate mapping)
-  "Notify rewrite hooks about MAPPING and CANDIDATE from REWRITE in ROOT."
-  (let ((event (list :repository-root root :branch (j-review--rewrite-branch rewrite)
-                     :old-tip (j-review--rewrite-old-tip rewrite) :new-tip candidate
-                     :mapping (mapcar (lambda (pair)
-                                         (cons (copy-sequence (car pair)) (copy-sequence (cdr pair))))
-                                       mapping))))
-    (run-hook-wrapped 'j-review-after-rewrite-hook
-                      (lambda (function)
-                        (condition-case failure
-                            (funcall function (copy-tree event))
-                          (error (message "j-review rewrite hook failed: %s" (error-message-string failure))))
-                        nil))))
+(defun j-review--notify-rewrite (entry root rewrite candidate mapping)
+  "Notify rewrite hooks about MAPPING and CANDIDATE from REWRITE in ROOT.
+Also report a `rewrite' event for ENTRY."
+  (let ((fields (list :branch (j-review--rewrite-branch rewrite)
+                      :old-tip (j-review--rewrite-old-tip rewrite) :new-tip candidate
+                      :mapping (mapcar (lambda (pair)
+                                          (cons (copy-sequence (car pair)) (copy-sequence (cdr pair))))
+                                        mapping))))
+    (j-review--run-listeners 'j-review-after-rewrite-hook "rewrite hook"
+                             (cons :repository-root (cons root fields)))
+    (apply #'j-review--report entry 'rewrite nil fields)))
 
 (defun j-review--return-to-rewrite-view (entry rewrite)
   "Restore ENTRY's layout on the frame recorded by REWRITE when possible."
@@ -996,7 +1116,7 @@ Skip restoring the frame layout when DELETING-FRAME is non-nil."
     (when (not (car original))
       (setf (j-review--checkout-original checkout)
             (cons nil (alist-get (cdr original) mapping (cdr original) nil #'equal))))
-    (j-review--notify-rewrite root rewrite candidate mapping)
+    (j-review--notify-rewrite entry root rewrite candidate mapping)
     (condition-case failure
         (progn
           (if (equal amended candidate)
@@ -1300,7 +1420,7 @@ Commit IDs and paths are buttons that move the review there."
          (owner (and view (j-review--view-frame view)))
          (frame (if (and (frame-live-p owner) (eq entry (j-review--visible-entry owner)))
                     owner (selected-frame))))
-    (j-review--show entry frame)
+    (j-review--resume-view entry frame)
     (when (and (not (eq frame (selected-frame))) (display-graphic-p frame))
       (select-frame-set-input-focus frame))))
 

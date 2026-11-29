@@ -113,6 +113,26 @@ Use the review prefix to move, change context, hide, or end the review.")
   "Hook called with an event after a successful j-review branch update.
 The event includes the repository, branch, old and new tips, and mapping.")
 
+;;; Report review events
+
+(defvar j-review-event-functions nil
+  "Abnormal hook called with one plist per review event.
+`:type' is `move' after a new position is shown, `hide' or `resume'
+when the layout is hidden or shown again, `edit' after the live
+source is saved, `rewrite' after a branch update, or `end' when the
+review ends.  Every event has `:repository-root' and `:position', a
+plist from `j-review--event-position'.  An `edit' event adds `:path'
+and `:ranges', a list of (START . END) lines changed since the last
+save.  A `rewrite' event adds the fields of `j-review-after-rewrite-hook'.
+An `end' event adds `:interactive', non-nil when the user ended the
+review.  A function that signals an error is reported and skipped.")
+
+(defvar j-review-header-functions nil
+  "Functions that add status text to the review header.
+Each is called with the review's checkout root and returns a string or
+nil.  The header shows the non-nil strings joined by spaces.  Call
+`force-mode-line-update' to show a change before the next move.")
+
 ;;; Get review context
 
 (defun j-review-register-context-provider (id heading scopes function)
@@ -199,7 +219,9 @@ for `j-review-open'."
                  (puthash key entry j-review--entries))
                (signal (car failure) (cdr failure)))))
           (puthash key entry j-review--entries)
-          (j-review--show entry target)
+          (if existing
+              (j-review--resume-view entry target)
+            (j-review--show entry target))
           (list :status (if existing 'resumed 'opened)
                 :repository (j-review--selection-root selection)
                 :commit-count (length (j-review--selection-commits selection)))))
@@ -371,14 +393,17 @@ Otherwise offer the commands of `j-review'."
 (defun j-review-hide ()
   "Hide the review and restore the previous window configuration."
   (interactive)
-  (j-review--hide-view (or (j-review--visible-entry (selected-frame))
-                           (user-error "This frame is not showing a review"))))
+  (let ((entry (or (j-review--visible-entry (selected-frame))
+                   (user-error "This frame is not showing a review"))))
+    (j-review--hide-view entry)
+    (j-review--report entry 'hide)))
 
 (defun j-review-end (&optional keep-checkout)
   "End the current review and release the resources it owns.
 With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
   (interactive "P")
-  (let* ((entry (j-review--choose-entry))
+  (let* ((interactive (called-interactively-p 'interactive))
+         (entry (j-review--choose-entry))
          (session (j-review--entry-session entry))
          (selection (j-review--session-selection session))
          (checkout (j-review--entry-checkout entry)))
@@ -390,11 +415,12 @@ With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
             (j-review--prepare-to-leave entry)
             (setq selection (j-review--session-selection session))
             (j-review--restore-checkout checkout selection))
-        (j-review-error
+         (j-review-error
          (unless (and (eq (nth 1 failure) 'checkout-moved)
-                      (called-interactively-p 'interactive)
+                      interactive
                       (y-or-n-p "HEAD changed outside j-review.  End and keep the current checkout? "))
            (signal (car failure) (cdr failure))))))
+    (j-review--report entry 'end nil :interactive interactive)
     (j-review--hide-view entry)
     (remhash (j-review--selection-git-directory selection) j-review--entries)))
 
