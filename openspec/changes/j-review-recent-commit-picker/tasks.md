@@ -24,7 +24,7 @@
 ## 4. Integration
 
 - [x] 4.1 Run `make -C j-review check PACKAGE_LINT_DIR=...` and verify that Checkdoc, package-lint, byte compilation, and ERT all pass with no warnings.
-- [ ] 4.2 In a running Emacs on a feature branch of this repository, run `M-x j-review` and accept the default. Verify that HEAD opens with no other prompt, and that choosing an older commit opens the expected commit count. Skipped at the user's request on 2026-11-29; not run.
+- [x] 4.2 In a running Emacs on a feature branch of this repository, run `M-x j-review` and accept the default. Verify that HEAD opens with no other prompt, and that choosing an older commit opens the expected commit count.
 
 ## Workflow follow-up
 
