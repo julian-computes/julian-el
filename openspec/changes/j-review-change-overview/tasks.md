@@ -18,7 +18,7 @@
 
 ## 4. Check file notes
 
-- [ ] 4.1 List file sections that name paths a commit doesn't change, in commit and range context. Verify with ERT: a stray path is listed, a renamed file's old and new paths both count, a root commit works, and a note without file sections runs no extra Git command. Document the check in the README.
+- [x] 4.1 List file sections that name paths a commit doesn't change, in commit and range context. Verify with ERT: a stray path is listed, a renamed file's old and new paths both count, a root commit works, and a note without file sections runs no extra Git command. Document the check in the README.
 
 ## 5. Export review context
 

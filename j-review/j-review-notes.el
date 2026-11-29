@@ -84,31 +84,73 @@ text.  A line of the form \"## File: PATH\" starts a file section."
         ((cdr sections)
          (concat "File notes: " (mapconcat #'j-review--label-path (mapcar #'car (cdr sections)) ", ")))))
 
+(defun j-review--notes-changed-paths (root commit)
+  "Return the old and new paths that COMMIT in ROOT changes.
+Compare a merge with its first parent and a root commit with the
+empty tree, as the review does."
+  (let* ((parent (car (split-string (j-review--git-read root "show" "-s" "--no-notes"
+                                                        "--format=%P" commit))))
+         (raw (apply #'j-review--git-read root "diff-tree" "--no-commit-id" "--no-ext-diff"
+                     "--no-textconv" "--raw" "-r" "-M" "-z"
+                     (if parent (list parent commit) (list "--root" commit)))))
+    (cl-loop for file across (j-review--parse-files raw)
+             append (delq nil (list (j-review--file-old-path file)
+                                    (j-review--file-new-path file))))))
+
+(defun j-review--notes-stray-paths (root commit sections)
+  "Return the paths of file SECTIONS that COMMIT in ROOT doesn't change.
+Run Git only when SECTIONS is non-nil."
+  (when sections
+    (let ((changed (j-review--notes-changed-paths root commit)))
+      (cl-remove-if (lambda (path) (member path changed)) (mapcar #'car sections)))))
+
+(defun j-review--notes-commit-context (root commit)
+  "Return the commit context for COMMIT in ROOT, or nil."
+  (when-let* ((text (j-review--note root commit)))
+    (let* ((sections (j-review--notes-sections text))
+           (stray (j-review--notes-stray-paths root commit (cdr sections)))
+           (parts (delq nil (list (j-review--note-summary sections)
+                                  (when stray
+                                    (concat "Notes for files this commit doesn't change:\n"
+                                            (mapconcat (lambda (path)
+                                                         (concat "  " (j-review--label-path path)))
+                                                       stray "\n")))))))
+      (when parts (mapconcat #'identity parts "\n\n")))))
+
+(defun j-review--notes-range-context (request)
+  "Return the story, note summaries, and stray file notes for range REQUEST."
+  (let* ((root (plist-get request :repository-root))
+         (tip (plist-get request :tip-id))
+         (story (when tip
+                  (plist-get (j-review--notes-story root tip (plist-get request :start-branch))
+                             :text)))
+         summaries stray)
+    (dolist (id (plist-get request :commit-ids))
+      (when-let* ((text (j-review--note root id)))
+        (let* ((sections (j-review--notes-sections text))
+               (label (substring id 0 (min 10 (length id)))))
+          (when-let* ((summary (j-review--note-summary sections)))
+            (push (format "%s\n%s\n\n" label summary) summaries))
+          (dolist (path (j-review--notes-stray-paths root id (cdr sections)))
+            (push (format "  %s  %s" label (j-review--label-path path)) stray)))))
+    (let ((parts (delq nil (list story
+                                 (when summaries (apply #'concat (nreverse summaries)))
+                                 (when stray
+                                   (concat "Notes for files these commits don't change:\n"
+                                           (mapconcat #'identity (nreverse stray) "\n")))))))
+      (when parts (mapconcat #'identity parts "\n\n")))))
+
 (defun j-review--notes-context (request)
   "Return review notes for context REQUEST from `j-review-notes-ref'."
   (let ((root (plist-get request :repository-root)))
     (pcase (plist-get request :scope)
-      ('range
-       (let* ((tip (plist-get request :tip-id))
-              (story (when tip
-                       (plist-get (j-review--notes-story root tip (plist-get request :start-branch))
-                                  :text)))
-              (lines (mapconcat
-                      (lambda (id)
-                        (when-let* ((text (j-review--note root id))
-                                    (summary (j-review--note-summary (j-review--notes-sections text))))
-                          (format "%s\n%s\n\n" (substring id 0 (min 10 (length id))) summary)))
-                      (plist-get request :commit-ids) ""))
-              (parts (delq nil (list story (unless (string-empty-p lines) lines)))))
-         (when parts
-           (mapconcat #'identity parts "\n\n"))))
-      (scope
+      ('range (j-review--notes-range-context request))
+      ('commit (j-review--notes-commit-context root (plist-get request :commit-id)))
+      (_
        (when-let* ((text (j-review--note root (plist-get request :commit-id))))
          (let ((sections (j-review--notes-sections text)))
-           (if (eq scope 'commit)
-               (j-review--note-summary sections)
-             (cdr (or (assoc (plist-get request :new-path) (cdr sections))
-                      (assoc (plist-get request :old-path) (cdr sections)))))))))))
+           (cdr (or (assoc (plist-get request :new-path) (cdr sections))
+                    (assoc (plist-get request :old-path) (cdr sections))))))))))
 
 ;;; Edit the change story
 

@@ -137,6 +137,8 @@ Point the reviewer at the change in this file.
 EOF
 ```
 
+A `## File:` section can name a path that the commit doesn't change, usually after a typo or a rename. Commit and range context then list it under "Notes for files this commit doesn't change". A rename counts for both its old and new paths.
+
 Notes stay local unless you push the notes ref. To carry notes across `git commit --amend` and `git rebase`, set:
 
 ```sh

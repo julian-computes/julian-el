@@ -905,6 +905,41 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                                 :start-branch)
                      "main")))))
 
+(ert-deftest j-review-test-notes-stray-file-sections ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (j-review-test--write "old" "rename me\n")
+    (let* ((root-commit (j-review-test--commit "root"))
+           (tip (progn (j-review-test--write "a" "two\n")
+                       (rename-file "old" "new")
+                       (j-review-test--commit "tip")))
+           (diff-trees 0)
+           (git (symbol-function 'j-review--git))
+           (context (lambda (scope commit)
+                      (j-review--notes-context
+                       (list :repository-root default-directory :scope scope :commit-id commit
+                             :commit-ids (list root-commit tip))))))
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m"
+                          "## File: a\nEdited.\n\n## File: old\nRenamed.\n\n## File: new\nRenamed.\n\n## File: ghost\nNot here."
+                          tip)
+      (j-review-test--git "notes" "--ref=j-review" "add" "-m" "## File: a\nAdded.\n\n## File: b\nNo." root-commit)
+      (should (equal (funcall context 'commit tip)
+                     "File notes: a, old, new, ghost\n\nNotes for files this commit doesn't change:\n  ghost"))
+      (should (equal (funcall context 'commit root-commit)
+                     "File notes: a, b\n\nNotes for files this commit doesn't change:\n  b"))
+      (should (string-suffix-p
+               (format "Notes for files these commits don't change:\n  %s  b\n  %s  ghost"
+                       (substring root-commit 0 10) (substring tip 0 10))
+               (funcall context 'range nil)))
+      ;; A note without file sections runs no diff.
+      (j-review-test--git "notes" "--ref=j-review" "add" "-f" "-m" "Only a summary." tip)
+      (cl-letf (((symbol-function 'j-review--git)
+                 (lambda (directory &rest arguments)
+                   (when (equal (car arguments) "diff-tree") (setq diff-trees (1+ diff-trees)))
+                   (apply git directory arguments))))
+        (should (equal (funcall context 'commit tip) "Only a summary.")))
+      (should (= diff-trees 0)))))
+
 (ert-deftest j-review-test-edit-story ()
   (j-review-test--with-repo
     (j-review-test--write "a" "one\n")
