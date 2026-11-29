@@ -20,6 +20,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'transient)
 (require 'j-review-model)
 (require 'j-review-session)
 
@@ -58,7 +59,19 @@ When nil, j-review uses the first of HEAD's upstream, `origin/HEAD',
   "r" #'j-review-context-range
   "a" #'j-review-amend
   "h" #'j-review-hide
-  "q" #'j-review-end)
+  "q" #'j-review-end
+  "?" #'j-review-dispatch)
+
+(defvar-keymap j-review-repeat-map
+  :doc "Movement keys that repeat after a review movement command.
+They take effect when `repeat-mode' is on."
+  :repeat t
+  "n" #'j-review-next-hunk
+  "p" #'j-review-previous-hunk
+  "]" #'j-review-next-file
+  "[" #'j-review-previous-file
+  "}" #'j-review-next-commit
+  "{" #'j-review-previous-commit)
 
 (defvar-keymap j-review-mode-map
   :doc "Keymap for read-only j-review buffers."
@@ -306,6 +319,34 @@ choose a commit, range, branch, or resume command instead."
         (call-interactively (cdr (assoc (completing-read "Review: " commands nil t) commands))))
     (j-review--pick (j-review--current-repository))))
 
+(transient-define-prefix j-review--actions ()
+  "Choose an action for the review in the selected frame."
+  [["Move"
+    ("n" "Next hunk" j-review-next-hunk :transient t)
+    ("p" "Previous hunk" j-review-previous-hunk :transient t)
+    ("]" "Next file" j-review-next-file :transient t)
+    ("[" "Previous file" j-review-previous-file :transient t)
+    ("}" "Next commit" j-review-next-commit :transient t)
+    ("{" "Previous commit" j-review-previous-commit :transient t)]
+   ["Context"
+    ("f" "File" j-review-context-file)
+    ("c" "Commit" j-review-context-commit)
+    ("r" "Range" j-review-context-range)
+    ("R" "Refresh" j-review-refresh-context)]
+   ["Review"
+    ("a" "Amend" j-review-amend)
+    ("h" "Hide" j-review-hide)
+    ("q" "End" j-review-end)]])
+
+(defun j-review-dispatch ()
+  "Choose a review action, or start a review when none is shown.
+In a frame that shows a review, open a menu with one key per action.
+Otherwise offer the commands of `j-review'."
+  (interactive)
+  (if (j-review--visible-entry (selected-frame))
+      (call-interactively #'j-review--actions)
+    (call-interactively #'j-review)))
+
 (defun j-review-resume ()
   "Resume an active review at its saved position."
   (interactive)
@@ -386,35 +427,41 @@ With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
   (interactive)
   (j-review--set-context-scope nil t))
 
-(defun j-review-next-hunk ()
-  "Move to the next hunk or file-level stop."
-  (interactive)
-  (j-review--move 'hunk 1))
+(defun j-review-next-hunk (&optional count)
+  "Move to the next hunk or file-level stop.
+With COUNT, move that many hunks at once."
+  (interactive "p")
+  (j-review--move 'hunk 1 count))
 
-(defun j-review-previous-hunk ()
-  "Move to the previous hunk or file-level stop."
-  (interactive)
-  (j-review--move 'hunk -1))
+(defun j-review-previous-hunk (&optional count)
+  "Move to the previous hunk or file-level stop.
+With COUNT, move that many hunks at once."
+  (interactive "p")
+  (j-review--move 'hunk -1 count))
 
-(defun j-review-next-file ()
-  "Move to the first reviewable position in the next changed file."
-  (interactive)
-  (j-review--move 'file 1))
+(defun j-review-next-file (&optional count)
+  "Move to the first reviewable position in the next changed file.
+With COUNT, move that many files at once."
+  (interactive "p")
+  (j-review--move 'file 1 count))
 
-(defun j-review-previous-file ()
-  "Move to the first reviewable position in the previous changed file."
-  (interactive)
-  (j-review--move 'file -1))
+(defun j-review-previous-file (&optional count)
+  "Move to the first reviewable position in the previous changed file.
+With COUNT, move that many files at once."
+  (interactive "p")
+  (j-review--move 'file -1 count))
 
-(defun j-review-next-commit ()
-  "Move to the next commit."
-  (interactive)
-  (j-review--move 'commit 1))
+(defun j-review-next-commit (&optional count)
+  "Move to the next commit.
+With COUNT, move that many commits at once."
+  (interactive "p")
+  (j-review--move 'commit 1 count))
 
-(defun j-review-previous-commit ()
-  "Move to the previous commit."
-  (interactive)
-  (j-review--move 'commit -1))
+(defun j-review-previous-commit (&optional count)
+  "Move to the previous commit.
+With COUNT, move that many commits at once."
+  (interactive "p")
+  (j-review--move 'commit -1 count))
 
 (provide 'j-review)
 ;;; j-review.el ends here

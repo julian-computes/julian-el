@@ -1,0 +1,61 @@
+;;; j-review-evil.el --- Evil keys for j-review -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: MIT
+
+;;; Commentary:
+
+;; Bind Evil normal-state keys in j-review windows:
+;;
+;;   ]d [d   next and previous hunk
+;;   ]f [f   next and previous file
+;;   ]r [r   next and previous commit
+;;   q       hide the review, in read-only review panes only
+;;
+;; The keys take a count, so 3]d moves three hunks.  In the live source
+;; pane of a synchronized review they apply only in the review's window,
+;; so other windows on the same buffer keep their usual bindings.
+;;
+;; Load this file with (require 'j-review-evil).  It does not load Evil.
+;; Loaded after Evil, it binds the keys at once; otherwise it binds them
+;; when Evil mode first starts.
+
+;;; Code:
+
+(require 'j-review)
+
+(declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
+(declare-function evil-normalize-keymaps "evil-core" (&optional state))
+
+(defconst j-review-evil--movement-keys
+  '(("]d" . j-review-next-hunk) ("[d" . j-review-previous-hunk)
+    ("]f" . j-review-next-file) ("[f" . j-review-previous-file)
+    ("]r" . j-review-next-commit) ("[r" . j-review-previous-commit))
+  "Evil keys and the review movement commands they run.")
+
+(defun j-review-evil-setup ()
+  "Bind the review keys in Evil's normal and motion states."
+  (dolist (binding j-review-evil--movement-keys)
+    (let ((key (kbd (car binding)))
+          (command (cdr binding)))
+      (evil-define-key* '(normal motion) j-review-mode-map key command)
+      ;; Read-only panes own `j-review-mode-map'.  The live source pane gets
+      ;; the keys from the window-scoped source map, filtered to the review
+      ;; window.
+      (evil-define-key* '(normal motion) j-review--source-map key
+                        `(menu-item "" ,command :filter j-review--source-prefix))))
+  (evil-define-key* '(normal motion) j-review-mode-map "q" #'j-review-hide)
+  ;; Evil caches each buffer's keymaps, so refresh them when a live source
+  ;; buffer joins or leaves a review.
+  (add-hook 'j-review--source-change-hook #'evil-normalize-keymaps))
+
+(defun j-review-evil--setup-once ()
+  "Bind the review keys the first time Evil mode starts."
+  (remove-hook 'evil-mode-hook #'j-review-evil--setup-once)
+  (j-review-evil-setup))
+
+(if (featurep 'evil)
+    (j-review-evil-setup)
+  (add-hook 'evil-mode-hook #'j-review-evil--setup-once))
+
+(provide 'j-review-evil)
+;;; j-review-evil.el ends here
