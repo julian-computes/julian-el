@@ -22,8 +22,8 @@
 
 ## 5. Export review context
 
-- [ ] 5.1 Add `j-review-context-markdown` and `j-review-copy-context` with the `y` binding. Verify with ERT: the exact Markdown for a two-commit range with a story and one file note, a range without a story, a legacy note summary, an invalid revision, and the kill ring after copying. Document the format in the README.
-- [ ] 5.2 Add `.claude/skills/j-review/scripts/export-context.sh`. Verify by running it against a temporary repository with no Emacs server running and comparing its output with the ERT expectation. Also run it with `-l` pointing at this checkout's `j-review/j-review.el`.
+- [x] 5.1 Add `j-review-context-markdown` and `j-review-copy-context` with the `y` binding. Verify with ERT: the exact Markdown for a two-commit range with a story and one file note, a range without a story, a legacy note summary, an invalid revision, and the kill ring after copying. Document the format in the README.
+- [x] 5.2 Add `.claude/skills/j-review/scripts/export-context.sh`. Verify by running it against a temporary repository with no Emacs server running and comparing its output with the ERT expectation. Also run it with `-l` pointing at this checkout's `j-review/j-review.el`.
 
 ## 6. Update the j-review skill
 

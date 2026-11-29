@@ -998,6 +998,45 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                 (j-review-end))))
         (j-review-notes-mode -1)))))
 
+(ert-deftest j-review-test-context-markdown ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "two\n")
+      (j-review-test--git "add" "-A")
+      (j-review-test--git "commit" "-qm" "pkg: change a" "-m" "Body of the first commit.")
+      (j-review-test--write "b" "added\n")
+      (let* ((second (j-review-test--commit "pkg: add b"))
+             (first (j-review-test--git "rev-parse" "HEAD~1"))
+             (range (concat base "..HEAD"))
+             (expected
+              (concat "## " (substring first 0 10) " pkg: change a\n\n"
+                      "Body of the first commit.\n\n"
+                      "## " (substring second 0 10) " pkg: add b\n\n"
+                      "### b\n\nA new file.\n")))
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m" "## File: b\nA new file." second)
+        (should (equal (j-review-context-markdown directory :range range) expected))
+        (j-review-test--git "config" "branch.main.description" "pkg: the story\n\nWhy it exists.")
+        (should (equal (j-review-context-markdown directory :range range)
+                       (concat "# pkg: the story\n\nWhy it exists.\n\n" expected)))
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m" "A legacy summary." first)
+        (should (string-match-p "Body of the first commit.\n\nA legacy summary.\n\n## "
+                                (j-review-context-markdown directory :range range)))
+        (should (eq (cadr (should-error (j-review-context-markdown directory :commit "nope")
+                                        :type 'j-review-error))
+                    'invalid-revision))
+        (should (eq (cadr (should-error (j-review-context-markdown directory :range "HEAD..HEAD")
+                                        :type 'j-review-error))
+                    'empty-range))
+        (should (eq (keymap-lookup j-review-command-map "y") #'j-review-copy-context))
+        (save-window-excursion
+          (j-review-open :repository directory :range range :checkout 'historical)
+          (unwind-protect
+              (let ((kill-ring nil))
+                (j-review-copy-context)
+                (should (equal (car kill-ring) (j-review-context-markdown directory :range range))))
+            (j-review-end)))))))
+
 (ert-deftest j-review-test-frame-ownership-and-recovery ()
   (j-review-test--with-repo
     (j-review-test--commit "empty")
@@ -1157,6 +1196,10 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
   (should (plist-get (cdr (transient-get-suffix 'j-review--actions "n")) :transient))
   (should-not (plist-get (cdr (transient-get-suffix 'j-review--actions "q")) :transient))
   (should (eq (keymap-lookup j-review-command-map "?") #'j-review-dispatch))
+  (dolist (binding '(("o" . j-review-overview) ("e" . j-review-edit-story)
+                     ("y" . j-review-copy-context)))
+    (should (eq (plist-get (cdr (transient-get-suffix 'j-review--actions (car binding))) :command)
+                (cdr binding))))
   (let (called)
     (cl-letf (((symbol-function 'j-review--visible-entry) (lambda (_) nil))
               ((symbol-function 'j-review) (lambda () (interactive) (setq called 'start)))

@@ -245,6 +245,53 @@ Without such a branch, it is a note on the tip commit in
 
 (keymap-set j-review-command-map "e" #'j-review-edit-story)
 
+;;; Export review context
+
+(defun j-review--markdown-for (selection)
+  "Return the story, messages, and file notes of SELECTION as Markdown."
+  (let* ((root (j-review--selection-root selection))
+         (story (plist-get (j-review--notes-story root (j-review--selection-tip selection)
+                                                  (j-review--selection-start-branch selection))
+                           :text))
+         (parts (when story (list (concat "# " story)))))
+    (dotimes (index (length (j-review--selection-commits selection)))
+      (let* ((commit (j-review--commit-at selection index))
+             (id (j-review--commit-id commit))
+             (body (j-review--commit-body commit))
+             (note (j-review--note root id))
+             (sections (and note (j-review--notes-sections note))))
+        (push (format "## %s %s" (substring id 0 (min 10 (length id)))
+                      (j-review--commit-subject commit))
+              parts)
+        (unless (string-empty-p body) (push body parts))
+        (when (and sections (not (string-empty-p (car sections))))
+          (push (car sections) parts))
+        (dolist (section (cdr sections))
+          (push (concat "### " (car section)) parts)
+          (unless (string-empty-p (cdr section)) (push (cdr section) parts)))))
+    (concat (mapconcat #'identity (nreverse parts) "\n\n") "\n")))
+
+;;;###autoload
+(defun j-review-context-markdown (repository &rest selection)
+  "Return review context for SELECTION in REPOSITORY as Markdown.
+SELECTION takes the keywords of `j-review-open': `:commit', `:range',
+or `:branch' with `:base'.  The result starts with the change story,
+if any, under a level-one heading.  Each commit follows under a
+level-two heading of its abbreviated ID and subject, then its body.
+Each file note follows under a level-three heading of its path.
+Signal `j-review-error' when the selection is invalid or empty."
+  (j-review--markdown-for (j-review--selection-for repository selection)))
+
+(defun j-review-copy-context ()
+  "Copy the review's story, messages, and file notes as Markdown."
+  (interactive)
+  (let ((entry (or (j-review--visible-entry (selected-frame))
+                   (user-error "Resume the review before copying its context"))))
+    (kill-new (j-review--markdown-for (j-review--session-selection (j-review--entry-session entry))))
+    (message "Copied the review context as Markdown")))
+
+(keymap-set j-review-command-map "y" #'j-review-copy-context)
+
 ;;;###autoload
 (define-minor-mode j-review-notes-mode
   "Show Git notes from `j-review-notes-ref' as review context.
