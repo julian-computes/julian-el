@@ -16,3 +16,14 @@ The viewer SHALL report each review event to registered listeners: a move to a n
 #### Scenario: No listeners
 - **WHEN** no listener is registered
 - **THEN** the viewer behaves as it does without event reporting.
+
+### Requirement: Show optional review header status
+The viewer SHALL let registered functions provide short status strings for the review header. Each function SHALL receive the current review's checkout root.
+
+#### Scenario: Status provider returns text
+- **WHEN** a registered function returns a status string for the review
+- **THEN** the review header displays that string.
+
+#### Scenario: Status provider returns nil
+- **WHEN** a registered function returns nil
+- **THEN** the provider contributes no status text.

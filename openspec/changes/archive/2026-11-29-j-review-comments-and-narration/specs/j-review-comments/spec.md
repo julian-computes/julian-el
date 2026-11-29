@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let a reviewer leave comments anchored to the code during a j-review session and turn them into a transcript they can hand to an agent or anyone else.
+Let a reviewer leave typed comments anchored to code during a j-review session and turn them into a Markdown transcript to share with an agent or another reviewer.
 
 ## ADDED Requirements
 
@@ -34,6 +34,10 @@ In an active review, the user SHALL be able to open a multi-line comment buffer,
 #### Scenario: Cancel a comment
 - **WHEN** the user opens a comment buffer and cancels
 - **THEN** the session is unchanged.
+
+#### Scenario: Open another draft
+- **WHEN** the user starts another comment or edit while an earlier draft is open
+- **THEN** the new draft opens in its own buffer and the earlier draft retains its text and anchor.
 
 #### Scenario: No active review
 - **WHEN** the user runs the comment command outside an active review
@@ -117,6 +121,14 @@ The user SHALL be able to reopen a saved session and render its transcript in ei
 #### Scenario: Reopen after the commits are gone
 - **WHEN** the user reopens a session whose commits were rewritten and garbage-collected
 - **THEN** the transcript renders with the saved anchors and excerpts.
+
+#### Scenario: Reopen while editing a finished transcript
+- **WHEN** the user reopens a session while an edited transcript of it is already open
+- **THEN** the saved session opens in a separate buffer and the existing edits remain intact.
+
+#### Scenario: Reopen an earlier spoken comment
+- **WHEN** an earlier session contains saved text segments for a spoken comment
+- **THEN** the transcript joins the saved text and shows it at the original comment anchor.
 
 ### Requirement: Finish the session when the review ends
 When the user ends a review whose session has comments, j-review SHALL ask whether to finish the session and open its transcript. The session's record SHALL be kept whatever the answer.
