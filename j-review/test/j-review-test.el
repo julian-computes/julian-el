@@ -406,6 +406,52 @@
                 (should (= (length requests) 5)))
             (j-review-end)))))))
 
+(ert-deftest j-review-test-notes-mode-reads-summary-and-file-sections ()
+  (j-review-test--with-repo
+    (j-review-test--write "a" "one\n")
+    (j-review-test--write "old" "rename me\n")
+    (let ((base (j-review-test--commit "base")))
+      (j-review-test--write "a" "two\n")
+      (rename-file "old" "new")
+      (let* ((first (j-review-test--commit "first"))
+             (second (progn (j-review-test--write "b" "added\n")
+                            (j-review-test--commit "second")))
+             (j-review--context-providers nil)
+             (j-review--context-generation 0)
+             (j-review-notes-mode nil)
+             (request (lambda (scope &rest fields)
+                        (append (list :repository-root default-directory :scope scope
+                                      :commit-ids (list first second))
+                                fields))))
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m"
+                            "Why: rename and edit.\n\n## File: a\nCheck the edit.\n\n## File: old\nRenamed only."
+                            first)
+        (j-review-test--git "notes" "--ref=j-review" "add" "-m" "## File: b\nNew file." second)
+        (j-review-test--git "notes" "add" "-m" "Default ref is ignored." base)
+        (j-review-notes-mode 1)
+        (unwind-protect
+            (progn
+              (should (assq 'j-review-notes j-review--context-providers))
+              (should (equal (j-review--notes-context
+                              (funcall request 'file :commit-id first :old-path "a" :new-path "a"))
+                             "Check the edit."))
+              (should (equal (j-review--notes-context
+                              (funcall request 'file :commit-id first :old-path "old" :new-path "new"))
+                             "Renamed only."))
+              (should-not (j-review--notes-context
+                           (funcall request 'file :commit-id second :old-path "a" :new-path "a")))
+              (should-not (j-review--notes-context
+                           (funcall request 'commit :commit-id base)))
+              (should (equal (j-review--notes-context (funcall request 'commit :commit-id first))
+                             "Why: rename and edit."))
+              (should (equal (j-review--notes-context (funcall request 'commit :commit-id second))
+                             "File notes: b"))
+              (should (equal (j-review--notes-context (funcall request 'range))
+                             (format "%s\nWhy: rename and edit.\n\n%s\nFile notes: b\n\n"
+                                     (substring first 0 10) (substring second 0 10)))))
+          (j-review-notes-mode -1))
+        (should-not (assq 'j-review-notes j-review--context-providers))))))
+
 (ert-deftest j-review-test-frame-ownership-and-recovery ()
   (j-review-test--with-repo
     (j-review-test--commit "empty")

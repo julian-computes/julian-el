@@ -80,6 +80,21 @@ For example, this provider shows local Git notes in Commit context when a note e
          (buffer-string))))))
 ```
 
+### Review notes in Git
+
+Enable `j-review-notes-mode` to show Git notes from `refs/notes/j-review`, or the ref in `j-review-notes-ref`, as review context. Each note belongs to a commit. Its opening text is the summary shown in Commit and Range context. Each `## File: PATH` line starts the File context for that path, matched against the new path and then the old path:
+
+```sh
+git notes --ref=j-review add -F - HEAD <<'EOF'
+Explain why the commit exists and what to check first.
+
+## File: j-review/j-review.el
+Point the reviewer at the change in this file.
+EOF
+```
+
+Notes stay local unless you push the notes ref. Set `git config notes.rewriteRef refs/notes/j-review` to carry notes across `git commit --amend` and `git rebase`.
+
 All requests include `:scope`, `:repository-root`, `:selection-kind`, `:selection-labels`, `:base-ids`, `:tip-id`, and `:commit-ids`. Commit and File requests include `:commit-id` and `:parent-id`. File requests also include `:old-path`, `:new-path`, and `:change-kind`. A missing side has a nil path. Remove a provider with `j-review-unregister-context-provider`.
 
 ## Development checks
