@@ -593,10 +593,16 @@ The result depends only on the arguments."
 the transcript and \\[j-review-comments-save] saves it to a file."
   :lighter " Transcript")
 
-(defun j-review-comments--transcript-buffer (directory)
-  "Return a buffer for the transcript of the session saved in DIRECTORY."
-  (get-buffer-create (format "*j-review comments %s*"
-                             (file-name-nondirectory (directory-file-name directory)))))
+(defun j-review-comments--new-transcript-buffer (directory)
+  "Create a transcript buffer for the session saved in DIRECTORY."
+  (generate-new-buffer (format "*j-review comments %s*"
+                               (file-name-nondirectory (directory-file-name directory)))))
+
+(defun j-review-comments--live-transcript-buffer (session)
+  "Return SESSION's transcript buffer, creating it if needed."
+  (let ((buffer (j-review-comments--session-buffer session)))
+    (if (buffer-live-p buffer) buffer
+      (j-review-comments--new-transcript-buffer (j-review-comments--session-directory session)))))
 
 (defun j-review-comments--fill (buffer text editable)
   "Show transcript TEXT in BUFFER, editable when EDITABLE is non-nil."
@@ -633,7 +639,7 @@ the transcript and \\[j-review-comments-save] saves it to a file."
 (defun j-review-comments--finish (session order)
   "Finish SESSION and return its editable transcript buffer in ORDER."
   (let ((root (j-review-comments--session-root session))
-        (buffer (j-review-comments--transcript-buffer (j-review-comments--session-directory session))))
+        (buffer (j-review-comments--live-transcript-buffer session)))
     (run-hook-with-args 'j-review-comments-finish-functions root)
     (j-review-comments--append session (list :type 'finish :time (float-time)))
     (setf (j-review-comments--session-finished session) t
@@ -656,7 +662,7 @@ argument ASK, choose time or location order instead of
          (finished (gethash root j-review-comments--last-buffers)))
     (cond
      (session
-      (let ((buffer (j-review-comments--transcript-buffer (j-review-comments--session-directory session))))
+      (let ((buffer (j-review-comments--live-transcript-buffer session)))
         (setf (j-review-comments--session-order session)
               (if (or ask (not (j-review-comments--session-order session)))
                   (j-review-comments--read-order ask)
@@ -689,7 +695,9 @@ prefix argument ASK, choose time or location order."
   "Save the text of this transcript buffer to FILE."
   (interactive
    (list (read-file-name "Save transcript to: " nil nil nil
-                         (concat (string-trim (buffer-name) "\\*j-review comments " "\\*") ".md"))))
+                         (concat (string-trim (buffer-name) "\\*j-review comments "
+                                              "\\*\\(?:<[0-9]+>\\)?")
+                                 ".md"))))
   (when (and (called-interactively-p 'interactive) (file-exists-p file)
              (not (y-or-n-p (format "%s exists.  Replace it? " file))))
     (user-error "Transcript not saved"))
@@ -736,13 +744,11 @@ Return its directory."
                 choices))))
 
 (defun j-review-comments-render-saved (directory order &optional bodies)
-  "Return the transcript buffer of the session saved in DIRECTORY.
+  "Return a new transcript buffer for the session saved in DIRECTORY.
 Render it in ORDER with BODIES as for `j-review-comments-render'.  The
 saved log is only read."
-  (j-review-comments--fill (j-review-comments--transcript-buffer directory)
-                           (j-review-comments-render (j-review-comments--read-log directory)
-                                                     order bodies)
-                           t))
+  (let ((text (j-review-comments-render (j-review-comments--read-log directory) order bodies)))
+    (j-review-comments--fill (j-review-comments--new-transcript-buffer directory) text t)))
 
 (defun j-review-comments-reopen (directory &optional order)
   "Show the transcript of the comment session saved in DIRECTORY.
@@ -779,8 +785,8 @@ and \\[j-review-comment-cancel] to cancel."
                " "))
 
 (defun j-review-comments--open-draft (draft text)
-  "Open the comment buffer for DRAFT, filled with TEXT."
-  (let ((buffer (get-buffer-create "*j-review comment*")))
+  "Open a new comment buffer for DRAFT, filled with TEXT."
+  (let ((buffer (generate-new-buffer "*j-review comment*")))
     (with-current-buffer buffer
       (text-mode)
       (j-review-comment-mode 1)

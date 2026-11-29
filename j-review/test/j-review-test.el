@@ -1611,14 +1611,19 @@ its line 10, and changes the mode of mode.  The second commit is empty."
           (unwind-protect
               (let ((root (car (j-review--repository directory)))
                     (opened (float-time)))
-                (j-review-comment)
-                (with-current-buffer "*j-review comment*"
-                  (should j-review-comment-mode)
-                  (should (string-match-p (concat "Comment on "
-                                                  (substring (j-review-test--git "rev-parse" "HEAD~1") 0 10)
-                                                  " a lines 1-2")
-                                          header-line-format))
-                  (insert "Rename this.\n")
+                (let ((draft (save-window-excursion (j-review-comment))))
+                  (with-current-buffer draft
+                    (should j-review-comment-mode)
+                    (should (string-match-p (concat "Comment on "
+                                                    (substring (j-review-test--git "rev-parse" "HEAD~1") 0 10)
+                                                    " a lines 1-2")
+                                            header-line-format))
+                    (insert "Rename this.\n"))
+                  (let ((another (j-review-comment)))
+                    (should-not (eq draft another))
+                    (should (string-empty-p (buffer-string)))
+                    (j-review-comment-cancel))
+                  (pop-to-buffer draft)
                   (j-review-comment-save))
                 (should-not (get-buffer-window "*j-review comment*"))
                 (let ((comments (j-review-comments--fold (j-review-comments-session-entries root))))
@@ -1773,6 +1778,13 @@ its line 10, and changes the mode of mode.  The second commit is empty."
                       (search-forward "commnet")
                       (replace-match "comment"))
                     (j-review-comments-resolve pending '(:text "Late transcription."))
+                    (let ((reopened (save-window-excursion
+                                      (j-review-comments-reopen (file-name-directory log) 'time))))
+                      (should-not (eq reopened finished))
+                      (with-current-buffer reopened
+                        (should (string-match-p "A first commnet\\." (buffer-string)))
+                        (should (string-match-p "Late transcription\\." (buffer-string)))))
+                    (should (buffer-modified-p finished))
                     (should (equal (j-review-test--types
                                     (j-review-comments--read-log (file-name-directory log)))
                                    '(session comment comment finish comment-resolve)))
@@ -2205,20 +2217,29 @@ EOF
                 (insert "\n")))
             (with-temp-file audio (insert "RIFF"))
             (with-temp-file first (prin1 '(:text "First engine.") (current-buffer)))
-            (let ((before (mapcar #'j-review-test--file-bytes (list log audio first))))
+            (let ((before (mapcar #'j-review-test--file-bytes (list log audio first)))
+                  (original (j-review-comments-render-saved session 'time)))
+              (with-current-buffer original
+                (goto-char (point-max))
+                (insert "\nUnsaved correction.\n"))
               (j-review-narrate-register-engine
                'second "Second test engine"
                (lambda (file callback)
                  (funcall callback (list :text (format "Second engine read %s."
                                                        (file-name-nondirectory file))))))
-              (save-window-excursion
-                (j-review-narrate-transcribe-session session 'second 'time))
+              (let ((transcript (save-window-excursion
+                                  (j-review-narrate-transcribe-session session 'second 'time)
+                                  (current-buffer))))
+                (should-not (eq original transcript))
+                (with-current-buffer transcript
+                  (should (string-match-p "Second engine read clip-001\\.wav\\." (buffer-string)))
+                  (should-not (string-match-p "Pending" (buffer-string)))))
+              (with-current-buffer original
+                (should (buffer-modified-p))
+                (should (string-match-p "Unsaved correction\\." (buffer-string))))
               (should (equal (mapcar #'j-review-test--file-bytes (list log audio first)) before))
               (should (equal (j-review-narrate--read-result second)
                              '(:text "Second engine read clip-001.wav.")))
-              (with-current-buffer (j-review-comments--transcript-buffer session)
-                (should (string-match-p "Second engine read clip-001\\.wav\\." (buffer-string)))
-                (should-not (string-match-p "Pending" (buffer-string))))
               (should-error (j-review-narrate-transcribe-session session 'missing) :type 'user-error)))
         (delete-directory session t)))))
 
@@ -2245,13 +2266,18 @@ EOF
                 (should (memq #'j-review-narrate--window-change
                               (default-value 'window-buffer-change-functions)))
                 (j-review-test--write "notes.txt" "first\nsecond\nsecret contents\n")
-                (let ((buffer (find-file-noselect (expand-file-name "notes.txt"))))
-                  (set-window-buffer (selected-window) buffer)
-                  (set-window-point (selected-window) (with-current-buffer buffer
-                                                        (goto-char (point-min))
-                                                        (line-beginning-position 2)))
-                  (j-review-narrate--window-change)
-                  (j-review-narrate--window-change))
+                (make-symbolic-link root (expand-file-name "checkout-link"))
+                (let ((window (split-window))
+                      (buffer (find-file-noselect (expand-file-name "checkout-link/notes.txt"))))
+                  (set-window-buffer window buffer)
+                  (set-window-point window (with-current-buffer buffer
+                                             (goto-char (point-min))
+                                             (line-beginning-position 2)))
+                  (select-window window)
+                  (run-hook-with-args 'window-selection-change-functions (selected-frame))
+                  (should (equal (plist-get (j-review-test--last-entry root 'visit) :path)
+                                 "notes.txt"))
+                  (run-hook-with-args 'window-buffer-change-functions (selected-frame)))
                 (let ((visits (cl-remove-if-not (lambda (entry) (eq (plist-get entry :type) 'visit))
                                                 (j-review-comments-session-entries root))))
                   (should (= (length visits) 1))
@@ -2262,6 +2288,8 @@ EOF
                 (should (j-review-test--last-entry root 'resume))
                 (should-not (memq #'j-review-narrate--window-change
                                   (default-value 'window-buffer-change-functions)))
+                (should-not (memq #'j-review-narrate--window-change
+                                  (default-value 'window-selection-change-functions)))
                 (j-review-narrate--on-event (list :type 'edit :repository-root root :path "a"
                                                   :ranges '((4 . 4) (8 . 9))))
                 (should (equal (plist-get (j-review-test--last-entry root 'edit) :summary)

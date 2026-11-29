@@ -591,7 +591,8 @@ choose the order."
   "Log the files that the user visits while NARRATION's layout is hidden."
   (setf (j-review-narrate--narration-watching narration) t
         (j-review-narrate--narration-visited narration) (window-buffer (selected-window)))
-  (add-hook 'window-buffer-change-functions #'j-review-narrate--window-change))
+  (add-hook 'window-buffer-change-functions #'j-review-narrate--window-change)
+  (add-hook 'window-selection-change-functions #'j-review-narrate--window-change))
 
 (defun j-review-narrate--unwatch (narration)
   "Stop logging visited files for NARRATION."
@@ -600,7 +601,8 @@ choose the order."
   (unless (cl-loop for other being the hash-values of j-review-narrate--narrations
                    thereis (and (not (eq other narration))
                                 (j-review-narrate--narration-watching other)))
-    (remove-hook 'window-buffer-change-functions #'j-review-narrate--window-change)))
+    (remove-hook 'window-buffer-change-functions #'j-review-narrate--window-change)
+    (remove-hook 'window-selection-change-functions #'j-review-narrate--window-change)))
 
 (defun j-review-narrate--window-change (&optional _frame)
   "Log the file shown in the selected window for hidden narrations."
@@ -613,10 +615,11 @@ choose the order."
                   (not (eq buffer (j-review-narrate--narration-visited narration))))
          (setf (j-review-narrate--narration-visited narration) buffer)
          (when file
-           (let ((path (if (file-in-directory-p file root) (file-relative-name file root)
-                         (abbreviate-file-name file)))
-                 (line (with-current-buffer buffer (line-number-at-pos (window-point window) t))))
-             (with-demoted-errors "j-review narration could not log a visit: %S"
+           (with-demoted-errors "j-review narration could not log a visit: %S"
+             (let ((path (if (file-in-directory-p file root)
+                             (file-relative-name (file-truename file) (file-truename root))
+                           (abbreviate-file-name file)))
+                   (line (with-current-buffer buffer (line-number-at-pos (window-point window) t))))
                (j-review-narrate--log root 'visit (format "Visited `%s` line %d" path line)
                                       :path path :line line))))))
      j-review-narrate--narrations)))
