@@ -9,24 +9,24 @@
 
 ## 2. Comment sessions and the log
 
-- [ ] 2.1 Create `j-review/j-review-comments.el`, add it to the lint sources in `test/j-review-lint.el`, and verify that `make -C j-review lint` passes and that the core works with the file unloaded.
-- [ ] 2.2 Implement the per-review session, created lazily under `<git-common-dir>/j-review/sessions/<ts>/`, and `events.eld` with a flush per entry. Verify with ERT tests that a review with no comments creates no directory, that hide and resume keep one session, and that a truncated last line is skipped when reading.
-- [ ] 2.3 Implement anchor snapshots for a selection, the current hunk, a file-level stop, and a commit with no changed files, with the excerpt capped by `j-review-comments-excerpt-lines`. Verify with ERT tests for each kind of anchor.
-- [ ] 2.4 Implement `j-review-comments-add`, `j-review-comments-resolve`, and `j-review-comments-log`. Verify with ERT tests that a pending comment resolves to text and to a failure, and that a logged entry is stored with its time.
-- [ ] 2.5 Listen to `rewrite` events and store each mapping in the log. Verify with an ERT test that an anchor shows the newest ID and the original ID after two amends.
+- [x] 2.1 Create `j-review/j-review-comments.el`, add it to the lint sources in `test/j-review-lint.el`, and verify that `make -C j-review lint` passes and that the core works with the file unloaded.
+- [x] 2.2 Implement the per-review session, created lazily under `<git-common-dir>/j-review/sessions/<ts>/`, and `events.eld` with a flush per entry. Verify with ERT tests that a review with no comments creates no directory, that hide and resume keep one session, and that a truncated last line is skipped when reading.
+- [x] 2.3 Implement anchor snapshots for a selection, the current hunk, a file-level stop, and a commit with no changed files, with the excerpt capped by `j-review-comments-excerpt-lines`. Verify with ERT tests for each kind of anchor.
+- [x] 2.4 Implement `j-review-comments-add`, `j-review-comments-resolve`, and `j-review-comments-log`. Verify with ERT tests that a pending comment resolves to text and to a failure, and that a logged entry is stored with its time.
+- [x] 2.5 Listen to `rewrite` events and store each mapping in the log. Verify with an ERT test that an anchor shows the newest ID and the original ID after two amends.
 
 ## 3. Typed comments
 
-- [ ] 3.1 Implement `j-review-comment` with its buffer, where `C-c C-c` saves, `C-c C-k` cancels, and the header line names the anchor. Verify with ERT tests that saving adds one typed comment, that canceling adds nothing, and that running the command outside a review explains and opens nothing.
-- [ ] 3.2 Implement `j-review-comment-edit` and `j-review-comment-delete` as appended entries, offering comments at the current position first. Verify with ERT tests that the latest text wins, that a deleted comment drops out, and that the log keeps both.
+- [x] 3.1 Implement `j-review-comment` with its buffer, where `C-c C-c` saves, `C-c C-k` cancels, and the header line names the anchor. Verify with ERT tests that saving adds one typed comment, that canceling adds nothing, and that running the command outside a review explains and opens nothing.
+- [x] 3.2 Implement `j-review-comment-edit` and `j-review-comment-delete` as appended entries, offering comments at the current position first. Verify with ERT tests that the latest text wins, that a deleted comment drops out, and that the log keeps both.
 
 ## 4. Transcript
 
-- [ ] 4.1 Implement the pure renderer in time and location order. It covers the header, sources, anchors, excerpts, pending and failed marks, and action entries in time order only. Verify with ERT tests that compare rendered output for fixed entries in both orders.
-- [ ] 4.2 Implement the transcript buffer: a read-only live view with `C-c r t`, finishing with `C-c r T`, the order prompt on a prefix argument, and copy and save commands. Verify with ERT tests that the live view picks up a new comment, that edits after finishing survive later events, that copying returns the edited text, and that a finished session takes no new entries.
-- [ ] 4.3 Implement `j-review-comments-reopen`. Verify with an ERT test that a saved session renders after its commits are removed and that `events.eld` is unchanged byte for byte.
-- [ ] 4.4 Handle the `end` event. When the user ends a review whose session has comments, ask whether to finish and open the transcript, and keep the record either way. Verify with ERT tests for both answers, for a session with no comments, and for a noninteractive end.
-- [ ] 4.5 Bind `;`, `t`, and `T` and add the Comment group to the review menu on load. Verify with ERT tests that the keys resolve only after loading. Document comments in the README, covering keys, both orders, export, where sessions live and how to delete them, and reopening, and verify that each documented command and variable exists.
+- [x] 4.1 Implement the pure renderer in time and location order. It covers the header, sources, anchors, excerpts, pending and failed marks, and action entries in time order only. Verify with ERT tests that compare rendered output for fixed entries in both orders.
+- [x] 4.2 Implement the transcript buffer: a read-only live view with `C-c r t`, finishing with `C-c r T`, the order prompt on a prefix argument, and copy and save commands. Verify with ERT tests that the live view picks up a new comment, that edits after finishing survive later events, that copying returns the edited text, and that a finished session takes no new entries.
+- [x] 4.3 Implement `j-review-comments-reopen`. Verify with an ERT test that a saved session renders after its commits are removed and that `events.eld` is unchanged byte for byte.
+- [x] 4.4 Handle the `end` event. When the user ends a review whose session has comments, ask whether to finish and open the transcript, and keep the record either way. Verify with ERT tests for both answers, for a session with no comments, and for a noninteractive end.
+- [x] 4.5 Bind `;`, `t`, and `T` and add the Comment group to the review menu on load. Verify with ERT tests that the keys resolve only after loading. Document comments in the README, covering keys, both orders, export, where sessions live and how to delete them, and reopening, and verify that each documented command and variable exists.
 
 ## 5. Narration lifecycle and action logging
 

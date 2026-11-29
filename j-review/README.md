@@ -187,6 +187,52 @@ Every event has `:repository-root` and `:position`. The position plist has `:com
 
 `j-review-header-functions` adds status text to the review header. Each function is called with the review's checkout root and returns a string or nil. The header line shows the non-nil strings. The header picks up the hook at the next move, and a function can call `force-mode-line-update` to redraw it sooner.
 
+## Leave review comments
+
+The optional `j-review-comments` library lets you comment on the code as you review and turns the comments into a Markdown transcript. Load it after `j-review`:
+
+```elisp
+(require 'j-review-comments)
+```
+
+| Key | Action |
+| --- | --- |
+| `C-c r ;` | Comment on the selected lines or the current hunk |
+| `C-c r t` | Show the transcript, updating as you comment |
+| `C-c r T` | Finish the session and open the transcript for editing |
+
+The review menu from `C-c r ?` gains a Comment group with the same actions, plus `E` to edit a comment and `D` to delete one.
+
+`C-c r ;` opens a `*j-review comment*` buffer whose header line names what the comment is about. Press `C-c C-c` to save it or `C-c C-k` to cancel. To comment on particular lines, select them in the before or after pane first. Otherwise the comment belongs to the current hunk's new lines, or its old lines for a deletion. At a binary, mode-only, or rename-only change it belongs to the file, and on a commit with no changed files it belongs to the commit. Each comment saves the commit ID and subject, the paths, the lines, the hunk position, and an excerpt of the code. `j-review-comments-excerpt-lines` caps the excerpt and defaults to 15 lines.
+
+`M-x j-review-comment-edit` and `M-x j-review-comment-delete` choose a comment of the current review, offering the comments at the current position first. Both add an entry to the session's log rather than rewriting it, so the log keeps every version. The transcript shows each comment's latest text and leaves deleted comments out.
+
+The transcript starts with the repository, the reviewed selection, and the time the session started. Each comment shows its source, its commit, path, and lines, an excerpt, and its text, so it reads without the repository. Time order lists comments and logged actions as they happened. Location order groups comments by commit in review order, then by file, then by starting line, and leaves actions out. `j-review-comments-order` picks the default order and starts as `time`. A prefix argument on `C-c r t` or `C-c r T` asks for the order. When you amend a commented commit during the review, the transcript names the amended commit and notes the ID it had before. A commit amended twice shows its newest ID and its original ID.
+
+`C-c r t` shows a read-only view that follows the session. `C-c r T` finishes the session: the transcript becomes editable and stops updating, so your corrections stay, and a later comment starts a new session. In a transcript buffer, `C-c M-w` (`j-review-comments-copy`) copies the text to the kill ring and `C-c C-w` (`j-review-comments-save`) saves it to a file. j-review never sends a transcript anywhere on its own.
+
+When you end a review that has comments, j-review asks whether to finish the session and open its transcript. The record is kept either way.
+
+### Where comment sessions live
+
+A session starts with the review's first comment, so a review without comments leaves nothing behind. Each session is a directory under the repository's Git common directory, `.git` in an ordinary checkout:
+
+```
+.git/j-review/sessions/20261129T210304/events.eld
+```
+
+`events.eld` holds one Lisp entry per line, written as each comment is saved, so a crash loses nothing you saved. Linked worktrees share the main repository's Git common directory, so their sessions outlive the worktree. j-review never deletes sessions. Delete a session's directory to remove it, or remove all of them with:
+
+```sh
+rm -r "$(git rev-parse --git-common-dir)/j-review/sessions"
+```
+
+`M-x j-review-comments-reopen` lists the saved sessions of the current checkout, newest first, and shows the transcript of the one you choose. With a prefix argument it also asks for the order. Reopening reads the log without changing it, and works after the reviewed commits are rewritten or garbage-collected because each comment saved its own excerpt.
+
+### Add comments from other libraries
+
+`j-review-comments-add` adds a comment with a source label, an optional anchor from `j-review-comments-anchor`, and an optional body, and returns the comment's ID. A body is `(:text STRING)`, `(:segments ((START END TEXT) ...))`, `(:pending)`, or `(:failed REASON)`, and defaults to pending. `j-review-comments-resolve` gives a pending comment its final body, and the transcript marks a failed comment with its reason. `j-review-comments-log` adds a timed entry of your own type. The transcript lists it in time order when it has a `:summary`. All three create the session when needed.
+
 ## Development checks
 
 Run the lint checks and ERT tests from the monorepo root. Point `PACKAGE_LINT_DIR` to the directory containing your installed copy of `package-lint.el` or `package-lint.elc`:

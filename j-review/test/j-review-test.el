@@ -4,6 +4,7 @@
 (require 'j-review)
 (require 'j-review-notes)
 (require 'j-review-evil)
+(require 'j-review-comments)
 
 ;; Stubbing minibuffer primitives does not need native compiler trampolines.
 (setq native-comp-enable-subr-trampolines nil)
@@ -1303,7 +1304,8 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
               (let ((right (j-review--view-right (j-review--entry-view (j-review--choose-entry)))))
                 (with-selected-window right
                   (goto-char (point-min))
-                  (insert "unreported\n")
+                  (let ((j-review-event-functions nil))
+                    (insert "unreported\n"))
                   (let ((j-review-event-functions (list (lambda (event) (push event events)))))
                     (save-buffer)
                     (should-not (j-review-test--events-of 'edit events))
@@ -1356,6 +1358,521 @@ the recorded (PROMPT CANDIDATES DEFAULT) lists, newest first."
                 (should (equal (buffer-string) text))
                 (should-not (eval (cadr header-line-format) t))))
           (j-review-end))))))
+
+;;; Comments
+
+(defun j-review-test--batch (form &rest directories)
+  "Run FORM in a fresh batch Emacs and return its exit status.
+The package and DIRECTORIES are on its load path."
+  (apply #'call-process (expand-file-name invocation-name invocation-directory) nil
+         (get-buffer-create "*j-review batch*") nil "-Q" "--batch"
+         (append (mapcan (lambda (directory) (list "-L" directory))
+                         (cons (file-name-directory (locate-library "j-review")) directories))
+                 (list "--eval" (prin1-to-string form)))))
+
+(defmacro j-review-test--with-comments (&rest body)
+  "Run BODY with empty comment session tables."
+  (declare (indent 0))
+  `(let ((j-review-comments--sessions (make-hash-table :test #'equal))
+         (j-review-comments--by-directory (make-hash-table :test #'equal))
+         (j-review-comments--last-buffers (make-hash-table :test #'equal))
+         (j-review-comments-order 'time))
+     (unwind-protect (progn ,@body)
+       (dolist (buffer (buffer-list))
+         (when (string-prefix-p "*j-review comment" (buffer-name buffer))
+           (kill-buffer buffer))))))
+
+(defun j-review-test--comment-fixture ()
+  "Commit a review fixture in the current repository and return its base.
+The first commit changes lines 1-2 of a, deletes its line 5, changes
+its line 10, and changes the mode of mode.  The second commit is empty."
+  (j-review-test--write "a" "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+  (j-review-test--write "mode" "mode\n")
+  (prog1 (j-review-test--commit "base")
+    (j-review-test--write "a" "one\ntwo\n3\n4\n6\n7\n8\n9\nten\n")
+    (set-file-modes "mode" #o755)
+    (j-review-test--commit "first")
+    (j-review-test--commit "second")))
+
+(defun j-review-test--session-directories ()
+  "Return the saved comment session directories of the current repository."
+  (let ((parent (expand-file-name ".git/j-review/sessions")))
+    (and (file-directory-p parent) (directory-files parent t "\\`[0-9]"))))
+
+(defun j-review-test--types (entries)
+  "Return the types of log ENTRIES."
+  (mapcar (lambda (entry) (plist-get entry :type)) entries))
+
+(defun j-review-test--file-bytes (file)
+  "Return the contents of FILE as a unibyte string."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(ert-deftest j-review-test-optional-library-keys ()
+  (should
+   (equal 0 (j-review-test--batch
+             '(let ((bound (lambda (key) (keymap-lookup j-review-command-map key)))
+                    (menu (lambda (key) (ignore-errors (transient-get-suffix 'j-review--actions key))))
+                    (step 0))
+                (dolist (check
+                         (list (lambda () (require 'j-review) t)
+                               (lambda () (not (or (featurep 'j-review-comments)
+                                                   (featurep 'j-review-narrate))))
+                               (lambda () (not (cl-some bound '(";" "t" "T" "m" "M"))))
+                               (lambda () (not (cl-some menu '(";" "t" "T" "m" "M"))))
+                               (lambda () (eq (funcall bound "c") 'j-review-context-commit))
+                               (lambda () (require 'j-review-comments) t)
+                               (lambda () (eq (funcall bound ";") 'j-review-comment))
+                               (lambda () (eq (funcall bound "t") 'j-review-comments-transcript))
+                               (lambda () (eq (funcall bound "T") 'j-review-comments-finish))
+                               (lambda () (eq (plist-get (cdr (funcall menu ";")) :command)
+                                              'j-review-comment))
+                               (lambda () (not (or (funcall bound "m") (funcall menu "m"))))
+                               (lambda () (load "j-review-comments" nil t) t)
+                               (lambda ()
+                                 (let ((layout (prin1-to-string
+                                                (get 'j-review--actions 'transient--layout))))
+                                   (= 1 (cl-loop with start = 0
+                                                 while (string-match "j-review-comments-finish"
+                                                                     layout start)
+                                                 count t
+                                                 do (setq start (match-end 0))))))))
+                  (setq step (1+ step))
+                  (unless (ignore-errors (funcall check))
+                    (kill-emacs step)))
+                (kill-emacs 0))))))
+
+(ert-deftest j-review-test-comments-session-lifecycle ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (j-review-next-hunk)
+          (j-review-hide)
+          (j-review-resume)
+          (j-review-end))
+        (should-not (file-exists-p ".git/j-review"))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (progn
+                (j-review-comments-add 'typed :body '(:text "one"))
+                (j-review-hide)
+                (j-review-resume)
+                (j-review-comments-add 'typed :body '(:text "two"))
+                (let* ((directories (j-review-test--session-directories))
+                       (log (j-review-comments--log-file (car directories))))
+                  (should (= (length directories) 1))
+                  (should (equal (j-review-test--types (j-review-comments--read-log (car directories)))
+                                 '(session comment comment)))
+                  (let ((coding-system-for-write 'utf-8-unix))
+                    (write-region "(:type comment :id 9 :time 1.0 :body (:te" nil log 'append 'silent))
+                  (should (equal (j-review-test--types (j-review-comments--read-log (car directories)))
+                                 '(session comment comment)))
+                  (should (equal (plist-get (car (j-review-comments--read-log (car directories)))
+                                            :repository)
+                                 (car (j-review--repository directory))))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-comment-anchors ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((entry (j-review--visible-entry (selected-frame)))
+                     (view (j-review--entry-view entry))
+                     (first (j-review-test--git "rev-parse" "HEAD~1"))
+                     (anchor (j-review-comments-anchor)))
+                (should (eq (plist-get anchor :kind) 'hunk))
+                (should (equal (plist-get anchor :commit-id) first))
+                (should (equal (plist-get anchor :subject) "first"))
+                (should (equal (plist-get anchor :new-path) "a"))
+                (should (equal (list (plist-get anchor :side) (plist-get anchor :start)
+                                     (plist-get anchor :end) (plist-get anchor :excerpt))
+                               '(new 1 2 "one\ntwo")))
+                (let ((j-review-comments-excerpt-lines 1))
+                  (let ((capped (j-review-comments-anchor)))
+                    (should (equal (plist-get capped :excerpt) "one"))
+                    (should (= (plist-get capped :omitted) 1))))
+                (j-review-next-hunk)
+                (let ((deletion (j-review-comments-anchor)))
+                  (should (equal (list (plist-get deletion :side) (plist-get deletion :start)
+                                       (plist-get deletion :end) (plist-get deletion :excerpt))
+                                 '(old 5 5 "5"))))
+                (with-selected-window (j-review--view-right view)
+                  (goto-char (point-min))
+                  (forward-line 2)
+                  (set-mark (point))
+                  (forward-line 2)
+                  (activate-mark)
+                  (let ((selected (j-review-comments-anchor)))
+                    (should (eq (plist-get selected :kind) 'selection))
+                    (should (equal (list (plist-get selected :side) (plist-get selected :start)
+                                         (plist-get selected :end) (plist-get selected :excerpt))
+                                   '(new 3 4 "3\n4"))))
+                  (deactivate-mark))
+                (with-selected-window (j-review--view-left view)
+                  (goto-char (point-min))
+                  (set-mark (point))
+                  (forward-line 1)
+                  (end-of-line)
+                  (activate-mark)
+                  (should (equal (plist-get (j-review-comments-anchor) :side) 'old))
+                  (should (equal (plist-get (j-review-comments-anchor) :excerpt) "1\n2"))
+                  (deactivate-mark))
+                (j-review-next-file)
+                (let ((file (j-review-comments-anchor)))
+                  (should (eq (plist-get file :kind) 'file))
+                  (should (equal (plist-get file :new-path) "mode"))
+                  (should-not (plist-get file :excerpt)))
+                (j-review-next-commit)
+                (let ((commit (j-review-comments-anchor)))
+                  (should (eq (plist-get commit :kind) 'commit))
+                  (should (equal (plist-get commit :subject) "second"))
+                  (should-not (plist-get commit :new-path))
+                  (should-not (plist-get commit :excerpt))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-comments-interface ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((root (car (j-review--repository directory)))
+                     (render (lambda () (j-review-comments-render
+                                         (j-review-comments-session-entries root) 'time)))
+                     (heard (j-review-comments-add 'voice))
+                     (failed (j-review-comments-add 'voice :body '(:pending))))
+                (should (string-match-p "_Pending._" (funcall render)))
+                (j-review-comments-resolve heard '(:text "Heard this."))
+                (should (string-match-p "Spoken comment[^#]*Heard this\\." (funcall render)))
+                (j-review-comments-resolve failed '(:failed "engine broke"))
+                (should (string-match-p "_Failed: engine broke_" (funcall render)))
+                (should-not (string-match-p "_Pending._" (funcall render)))
+                (let* ((before (float-time))
+                       (logged (j-review-comments-log 'note '(:summary "Looked around"))))
+                  (should (eq (plist-get logged :type) 'note))
+                  (should (<= before (plist-get logged :time) (float-time)))
+                  (should (eq (car (last (j-review-comments-session-entries root))) logged)))
+                (should (string-match-p "^- [0-9:]+ Looked around$" (funcall render)))
+                (should-error (j-review-comments-resolve heard '(:words "x")))
+                (should-error (j-review-comments-resolve '("/nowhere/" . 1) '(:text "x"))
+                              :type 'user-error))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-comments-follow-rewrites ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let* ((root (car (j-review--repository directory)))
+                     (first (j-review-test--git "rev-parse" "HEAD~1"))
+                     (amended (make-string 40 ?b))
+                     (again (make-string 40 ?c)))
+                (j-review-comments-add 'typed :body '(:text "Before the amends."))
+                (dolist (mapping (list (list (cons first amended)) (list (cons amended again))))
+                  (j-review-comments--on-event
+                   (list :type 'rewrite :repository-root root :branch "refs/heads/main"
+                         :mapping mapping)))
+                (let ((entries (j-review-comments-session-entries root)))
+                  (should (equal (j-review-test--types entries) '(session comment rewrite rewrite)))
+                  (should (string-match-p
+                           (format "Commit `%s` first (originally `%s`)"
+                                   (substring again 0 10) (substring first 0 10))
+                           (j-review-comments-render entries 'time)))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-typed-comment-buffer ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (should-error (j-review-comment) :type 'user-error)
+        (should-not (get-buffer "*j-review comment*"))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory)))
+                    (opened (float-time)))
+                (j-review-comment)
+                (with-current-buffer "*j-review comment*"
+                  (should j-review-comment-mode)
+                  (should (string-match-p (concat "Comment on "
+                                                  (substring (j-review-test--git "rev-parse" "HEAD~1") 0 10)
+                                                  " a lines 1-2")
+                                          header-line-format))
+                  (insert "Rename this.\n")
+                  (j-review-comment-save))
+                (should-not (get-buffer-window "*j-review comment*"))
+                (let ((comments (j-review-comments--fold (j-review-comments-session-entries root))))
+                  (should (= (length comments) 1))
+                  (should (eq (plist-get (car comments) :source) 'typed))
+                  (should (equal (plist-get (car comments) :body) '(:text "Rename this.")))
+                  (should (<= opened (plist-get (car comments) :time)))
+                  (should (equal (plist-get (plist-get (car comments) :anchor) :start) 1)))
+                (j-review-comment)
+                (with-current-buffer "*j-review comment*"
+                  (insert "Never mind.")
+                  (j-review-comment-cancel))
+                (should (= (length (j-review-comments-session-entries root)) 2)))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-edit-and-delete-comments ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory)))
+                    edit-prompt)
+                (j-review-comments-add 'typed :body '(:text "On the first hunk."))
+                (j-review-next-hunk)
+                (j-review-comments-add 'typed :body '(:text "On the deletion."))
+                (j-review-comments-add 'voice)
+                (j-review-test--with-prompts (lambda (_prompt _candidates default) default)
+                  (j-review-comment-edit)
+                  (setq edit-prompt (car prompts)))
+                (should (string-match-p "On the deletion" (car (nth 1 edit-prompt))))
+                (should (= (length (nth 1 edit-prompt)) 2))
+                (with-current-buffer "*j-review comment*"
+                  (should (equal (buffer-string) "On the deletion."))
+                  (should (string-match-p "Edit comment" header-line-format))
+                  (erase-buffer)
+                  (insert "Restore line 5.")
+                  (j-review-comment-save))
+                (let ((comments (j-review-comments--fold (j-review-comments-session-entries root))))
+                  (should (equal (plist-get (nth 1 comments) :body) '(:text "Restore line 5."))))
+                (should (string-match-p "Restore line 5\\."
+                                        (j-review-comments-render (j-review-comments-session-entries root)
+                                                                  'time)))
+                (j-review-previous-hunk)
+                (j-review-test--with-prompts (lambda (_prompt _candidates default) default)
+                  (j-review-comment-delete))
+                (let ((entries (j-review-comments-session-entries root)))
+                  (should (equal (j-review-test--types entries)
+                                 '(session comment comment comment comment-edit comment-delete)))
+                  (should (equal (mapcar (lambda (comment) (plist-get comment :id))
+                                         (j-review-comments--fold entries))
+                                 '(2 3)))
+                  (should-not (string-match-p "On the first hunk"
+                                              (j-review-comments-render entries 'time)))))
+            (j-review-end)))))))
+
+(defconst j-review-test--render-entries
+  (let ((later (list :kind 'hunk :commit-index 0 :commit-id "aaaaaaaaaaaa" :subject "first"
+                     :file-index 1 :old-path "b.el" :new-path "b.el" :hunk 0 :hunk-count 2
+                     :side 'new :start 3 :end 4 :excerpt "(b)\n```(c)" :omitted 2))
+        (earlier (list :kind 'selection :commit-index 0 :commit-id "aaaaaaaaaaaa" :subject "first"
+                       :file-index 0 :old-path "a.el" :new-path "a.el" :hunk nil :hunk-count 1
+                       :side 'old :start 7 :end 7 :excerpt "(a)" :omitted 0))
+        (commit (list :kind 'commit :commit-index 1 :commit-id "cccccccccccc" :subject "second")))
+    (list (list :type 'session :version 1 :time 1000.0 :repository "/repo/"
+                :selection '(:kind range :labels ("main" "HEAD") :commit-count 2))
+          (list :type 'comment :id 1 :time 1010.0 :source 'typed :anchor later
+                :body '(:text "Later file first."))
+          (list :type 'move :time 1015.0 :summary "Moved" :anchor earlier)
+          (list :type 'comment :id 2 :time 1020.0 :source 'voice :anchor earlier :body '(:pending))
+          (list :type 'rewrite :time 1025.0 :mapping '(("aaaaaaaaaaaa" . "bbbbbbbbbbbb")))
+          (list :type 'comment-resolve :id 2 :time 1030.0 :body '(:text "Earlier file."))
+          (list :type 'comment :id 3 :time 1040.0 :source 'voice :anchor commit
+                :body '(:failed "exit 1"))
+          (list :type 'clip :time 1041.0 :id 3)))
+  "Fixed log entries for rendering tests.")
+
+(ert-deftest j-review-test-render-transcript ()
+  (let* ((clock (lambda (time) (format-time-string "%H:%M:%S" time)))
+         (header (lambda (order)
+                   (concat "# Review comments\n\n- Repository: `/repo/`\n"
+                           "- Reviewed: range `main..HEAD`, 2 commits\n"
+                           "- Started: " (format-time-string "%Y-%m-%d %H:%M:%S %z" 1000.0) "\n"
+                           "- Order: " order "\n\n")))
+         (later-location "Commit `bbbbbbbbbb` first (originally `aaaaaaaaaa`), `b.el`, lines 3-4, hunk 1 of 2")
+         (earlier-location "Commit `bbbbbbbbbb` first (originally `aaaaaaaaaa`), `a.el`, selected old line 7"))
+    (should (equal (j-review-comments-render j-review-test--render-entries 'time)
+                   (concat (funcall header "time")
+                           "## Typed comment · " (funcall clock 1010.0) "\n\n"
+                           later-location "\n\n"
+                           "````\n(b)\n```(c)\n````\n\n(2 more lines)\n\n"
+                           "Later file first.\n\n"
+                           "- " (funcall clock 1015.0) " Moved: " earlier-location "\n\n"
+                           "## Spoken comment · " (funcall clock 1020.0) "\n\n"
+                           earlier-location "\n\n"
+                           "```\n(a)\n```\n\n"
+                           "Earlier file.\n\n"
+                           "## Spoken comment · " (funcall clock 1040.0) "\n\n"
+                           "Commit `cccccccccc` second\n\n"
+                           "_Failed: exit 1_\n")))
+    (should (equal (j-review-comments-render j-review-test--render-entries 'location)
+                   (concat (funcall header "location")
+                           "## Commit `bbbbbbbbbb` first (originally `aaaaaaaaaa`)\n\n"
+                           "### `a.el`\n\n"
+                           "#### Selected old line 7 · Spoken comment · " (funcall clock 1020.0) "\n\n"
+                           "```\n(a)\n```\n\n"
+                           "Earlier file.\n\n"
+                           "### `b.el`\n\n"
+                           "#### Lines 3-4, hunk 1 of 2 · Typed comment · " (funcall clock 1010.0) "\n\n"
+                           "````\n(b)\n```(c)\n````\n\n(2 more lines)\n\n"
+                           "Later file first.\n\n"
+                           "## Commit `cccccccccc` second\n\n"
+                           "#### Commit · Spoken comment · " (funcall clock 1040.0) "\n\n"
+                           "_Failed: exit 1_\n")))
+    (should (string-match-p "\nNo comments\\.\n\\'"
+                            (j-review-comments-render (list (car j-review-test--render-entries)) 'time)))
+    (should (string-match-p "Replaced\\."
+                            (j-review-comments-render j-review-test--render-entries 'time
+                                                      '((3 . (:text "Replaced."))))))))
+
+(ert-deftest j-review-test-transcript-buffer ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture))
+            (kill-ring nil))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (unwind-protect
+              (let ((root (car (j-review--repository directory))))
+                (should-error (j-review-comments-transcript) :type 'user-error)
+                (should-error (j-review-comments-finish) :type 'user-error)
+                (let ((pending (j-review-comments-add 'voice))
+                      (live (save-window-excursion (j-review-comments-transcript))))
+                  (with-current-buffer live
+                    (should buffer-read-only)
+                    (should j-review-comments-transcript-mode)
+                    (should (string-match-p "_Pending._" (buffer-string))))
+                  (j-review-comments-add 'typed :body '(:text "A first commnet."))
+                  (with-current-buffer live
+                    (should (string-match-p "A first commnet\\." (buffer-string))))
+                  (j-review-test--with-prompts (lambda (&rest _) "location")
+                    (save-window-excursion (j-review-comments-transcript t)))
+                  (with-current-buffer live
+                    (should (string-match-p "Order: location" (buffer-string))))
+                  (let* ((log (j-review-comments--log-file (car (j-review-test--session-directories))))
+                         (finished (save-window-excursion (j-review-comments-finish))))
+                    (should (eq finished live))
+                    (with-current-buffer finished
+                      (should-not buffer-read-only)
+                      (goto-char (point-min))
+                      (search-forward "commnet")
+                      (replace-match "comment"))
+                    (j-review-comments-resolve pending '(:text "Late transcription."))
+                    (should (equal (j-review-test--types
+                                    (j-review-comments--read-log (file-name-directory log)))
+                                   '(session comment comment finish comment-resolve)))
+                    (j-review-comments-add 'typed :body '(:text "In a new session."))
+                    (should (= (length (j-review-test--session-directories)) 2))
+                    (should-not (member 'comment (nthcdr 3 (j-review-test--types
+                                                            (j-review-comments--read-log
+                                                             (file-name-directory log))))))
+                    (with-current-buffer finished
+                      (should (string-match-p "A first comment\\." (buffer-string)))
+                      (should-not (string-match-p "Late transcription\\|new session" (buffer-string)))
+                      (j-review-comments-copy)
+                      (should (equal (car kill-ring) (buffer-string)))
+                      (let ((file (make-temp-file "j-review-transcript-" nil ".md")))
+                        (unwind-protect
+                            (progn
+                              (j-review-comments-save file)
+                              (should (equal (with-temp-buffer
+                                               (insert-file-contents file)
+                                               (buffer-string))
+                                             (buffer-string))))
+                          (delete-file file))))
+                    (should (string-match-p "Late transcription\\."
+                                            (j-review-comments-render
+                                             (j-review-comments--read-log (file-name-directory log))
+                                             'time)))
+                    (should (gethash root j-review-comments--sessions)))))
+            (j-review-end)))))))
+
+(ert-deftest j-review-test-reopen-saved-session ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let ((base (j-review-test--comment-fixture)))
+        (save-window-excursion
+          (j-review-open :repository directory :range (concat base "..HEAD") :checkout 'historical)
+          (j-review-comments-add 'typed :body '(:text "Kept after gc."))
+          (j-review-end))
+        (j-review-test--git "reset" "-q" "--hard" base)
+        (j-review-test--git "reflog" "expire" "--expire=now" "--all")
+        (j-review-test--git "gc" "-q" "--prune=now")
+        (should-not (equal 0 (car (j-review--git default-directory "cat-file" "-e" "HEAD@{1}"))))
+        (let* ((saved (car (j-review-test--session-directories)))
+               (log (j-review-comments--log-file saved))
+               (bytes (j-review-test--file-bytes log)))
+          (dolist (order '(time location))
+            (with-current-buffer (save-window-excursion (j-review-comments-reopen saved order))
+              (should-not buffer-read-only)
+              (should (string-match-p "Kept after gc\\." (buffer-string)))
+              (should (string-match-p "```\none\ntwo\n```" (buffer-string)))
+              (should (string-match-p (format "Order: %s" order) (buffer-string)))))
+          (j-review-test--with-prompts (lambda (_prompt candidates _default) (car candidates))
+            (save-window-excursion (call-interactively #'j-review-comments-reopen)))
+          (should (equal (j-review-test--file-bytes log) bytes)))))))
+
+(ert-deftest j-review-test-comments-at-review-end ()
+  (j-review-test--with-repo
+    (j-review-test--with-comments
+      (let* ((base (j-review-test--comment-fixture))
+             (root (car (j-review--repository directory)))
+             (review (lambda (body)
+                       (save-window-excursion
+                         (j-review-open :repository directory :range (concat base "..HEAD")
+                                        :checkout 'historical)
+                         (funcall body))))
+             (end-interactively (lambda (answer)
+                                  (cl-letf (((symbol-function 'called-interactively-p) (lambda (_) t))
+                                            ((symbol-function 'y-or-n-p) (lambda (_) answer)))
+                                    (j-review-end))))
+             (timer-list timer-list))
+        (funcall review (lambda ()
+                          (j-review-comments-add 'typed :body '(:text "Yes please."))
+                          (funcall end-interactively t)))
+        (let ((buffer (gethash root j-review-comments--last-buffers)))
+          (should (buffer-live-p buffer))
+          (with-current-buffer buffer
+            (should-not buffer-read-only)
+            (should (string-match-p "Yes please\\." (buffer-string)))))
+        (should-not (gethash root j-review-comments--sessions))
+        (clrhash j-review-comments--last-buffers)
+        (funcall review (lambda ()
+                          (j-review-comments-add 'typed :body '(:text "Not now."))
+                          (funcall end-interactively nil)))
+        (should-not (gethash root j-review-comments--last-buffers))
+        (should-not (gethash root j-review-comments--sessions))
+        (should (= (length (j-review-test--session-directories)) 2))
+        (funcall review (lambda ()
+                          (j-review-comments-log 'note '(:summary "No comments here"))
+                          (cl-letf (((symbol-function 'called-interactively-p) (lambda (_) t))
+                                    ((symbol-function 'y-or-n-p) (lambda (_) (error "Asked"))))
+                            (j-review-end))))
+        (should-not (gethash root j-review-comments--sessions))
+        (funcall review (lambda ()
+                          (j-review-comments-add 'typed :body '(:text "Batch end."))
+                          (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (error "Asked"))))
+                            (j-review-end))))
+        (should-not (gethash root j-review-comments--sessions))
+        (should (= (length (j-review-test--session-directories)) 4))))))
+
+(ert-deftest j-review-test-readme-names-defined-symbols ()
+  (let ((readme (expand-file-name "README.md" (file-name-directory (locate-library "j-review"))))
+        missing)
+    (with-temp-buffer
+      (insert-file-contents readme)
+      (while (re-search-forward "`\\(?:M-x \\)?\\(j-review[-a-z0-9]*\\)`" nil t)
+        (let ((symbol (intern (match-string 1))))
+          (unless (or (fboundp symbol) (boundp symbol) (featurep symbol)
+                      (get symbol 'error-conditions))
+            (push symbol missing)))))
+    (should-not (delete-dups missing))))
 
 (ert-deftest j-review-test-evil-keys ()
   (skip-unless (require 'evil nil t))
