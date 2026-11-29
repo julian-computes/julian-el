@@ -202,8 +202,8 @@ ID again replaces that provider in place."
 ;;; Commands
 
 (cl-defun j-review-open (&key repository commit range branch base
-                             (checkout (if j-review-synchronize-checkout 'synchronized 'historical))
-                             frame)
+                              (checkout (if j-review-synchronize-checkout 'synchronized 'historical))
+                              frame)
   "Open a review in FRAME for REPOSITORY and return a status plist.
 Supply COMMIT, RANGE, or BRANCH with BASE.  RANGE uses BASE..TIP syntax.
 CHECKOUT is `synchronized' or `historical'.  Its default is controlled
@@ -297,12 +297,12 @@ ANNOTATIONS maps each candidate string to its annotation."
   (lambda (string predicate action)
     (if (eq action 'metadata)
         `(metadata (category . j-review-commit)
-                   (display-sort-function . identity)
-                   (cycle-sort-function . identity)
-                   (annotation-function
-                    . ,(lambda (candidate)
-                         (when-let* ((annotation (gethash candidate annotations)))
-                           (concat "  " (propertize annotation 'face 'completions-annotations))))))
+          (display-sort-function . identity)
+          (cycle-sort-function . identity)
+          (annotation-function
+           . ,(lambda (candidate)
+                (when-let* ((annotation (gethash candidate annotations)))
+                  (concat "  " (propertize annotation 'face 'completions-annotations))))))
       (complete-with-action action strings string predicate))))
 
 (defun j-review--read-revision (prompt entries &optional resume)
@@ -455,7 +455,7 @@ With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
             (j-review--prepare-to-leave entry)
             (setq selection (j-review--session-selection session))
             (j-review--restore-checkout checkout selection))
-         (j-review-error
+        (j-review-error
          (unless (and (eq (nth 1 failure) 'checkout-moved)
                       interactive
                       (y-or-n-p "HEAD changed outside j-review.  End and keep the current checkout? "))
@@ -479,7 +479,7 @@ With KEEP-CHECKOUT or a prefix argument leave the current checkout in place."
       (user-error "Finish or abort the replay in Magit before resynchronizing"))
     (j-review--require-clean-checkout selection)
     (when (y-or-n-p (format "Switch from %s to reviewed commit %s? "
-                           (j-review--head-label actual) (substring target 0 10)))
+                            (j-review--head-label actual) (substring target 0 10)))
       (setf (j-review--checkout-expected checkout) actual)
       (j-review--switch checkout selection nil target)
       (j-review--resume-entry entry))))
