@@ -77,9 +77,8 @@ Load the optional `j-review-evil` library for Evil keys in review windows. It ne
 | `]r`, `[r` | Next or previous commit |
 | `q` | Hide the review, in read-only panes |
 | `o` | Show the overview or return to the layout, in read-only panes |
-| `gm` | Start or stop a narration clip, once `j-review-narrate` is loaded |
 
-The keys take a count, so `3]d` moves three hunks. They apply only in review windows, where `]d` and `]f` replace Doom's diff-hunk and next-file keys with their review counterparts, and `gm` replaces Evil's `evil-middle-of-visual-line`. Without `j-review-narrate`, `gm` keeps its Evil meaning. In a synchronized review, the live source pane gets the bracket keys but keeps `q` for recording macros and `o` for opening a line, and other windows on that buffer keep their usual bindings.
+The keys take a count, so `3]d` moves three hunks. They apply only in review windows, where `]d` and `]f` replace Doom's diff-hunk and next-file keys with their review counterparts. In a synchronized review, the live source pane gets the bracket keys but keeps `q` for recording macros and `o` for opening a line, and other windows on that buffer keep their usual bindings.
 
 ## Synchronize the checkout
 
@@ -241,67 +240,11 @@ rm -r "$(git rev-parse --git-common-dir)/j-review/sessions"
 
 `M-x j-review-comments-reopen` lists the saved sessions of the current checkout, newest first, and shows the transcript of the one you choose. With a prefix argument it also asks for the order. Reopening reads the log without changing it, and works after the reviewed commits are rewritten or garbage-collected because each comment saved its own excerpt.
 
+Sessions from earlier versions can still display saved spoken comments as text at their original anchors.
+
 ### Add comments from other libraries
 
 `j-review-comments-add` adds a comment with a source label, an optional anchor from `j-review-comments-anchor`, and an optional body, and returns the comment's ID. A body is `(:text STRING)`, `(:segments ((START END TEXT) ...))`, `(:pending)`, or `(:failed REASON)`, and defaults to pending. `j-review-comments-resolve` gives a pending comment its final body, and the transcript marks a failed comment with its reason. `j-review-comments-log` adds a timed entry of your own type. The transcript lists it in time order when it has a `:summary`. All three create the session when needed.
-
-## Narrate a review
-
-The optional `j-review-narrate` library lets you talk through a review. What you say becomes spoken comments anchored where you said it, next to a log of what you did. It builds on `j-review-comments` and loads it:
-
-```elisp
-(require 'j-review-narrate)
-```
-
-Loading it needs no microphone or audio programs. They are needed only when you record a clip.
-
-| Key | Action |
-| --- | --- |
-| `C-c r m` | Start recording a clip, or stop the clip being recorded |
-| `C-c r M` | Stop narrating |
-
-The review menu gains a Narrate group with the same actions, plus `x` to retry failed clips. With `j-review-evil`, `gm` in normal state also starts and stops a clip.
-
-Narration is push-to-talk. The first `C-c r m` starts narrating the review and records until you press it again. Each clip becomes a spoken comment anchored where the clip started. It reads as pending until its transcription arrives, which happens in the background while you keep reviewing. Run `M-x j-review-narrate-start` to start narrating without recording. While you narrate, j-review logs the time of each move to a hunk, file, or commit, each saved edit to the live source, each amend, and each hide and resume. With the layout hidden, it also logs the path and line of each file you visit, never its contents. Typed comments during a narration go to the same transcript. Stopping a narration keeps the comment session going. Finishing the session or ending the review stops the narration and saves a clip being recorded.
-
-The review header shows `● 00:07 · 2 pending` while a clip records, and `Narrating · 2 pending` between clips.
-
-When you move during a clip and the engine returns timed segments, the transcript shows each part of the clip under the position where you said it. With plain text, the clip stays where it started and the moves are listed after it with their times.
-
-### Recording
-
-`j-review-narrate-record-command` is the recording program and its arguments, with `%f` for the clip's audio file. It must record until it receives SIGINT, then finish the file and exit. The default runs SoX's `rec` to write 16 kHz mono WAV, the input whisper.cpp expects:
-
-```elisp
-(setq j-review-narrate-record-command
-      '("rec" "-q" "-c" "1" "-r" "16000" "-b" "16" "%f"))
-```
-
-Install SoX with `brew install sox` on macOS or `apt install sox` on Debian and Ubuntu.
-
-macOS asks for microphone permission per application. Without it, `rec` may record silence instead of failing. Allow Emacs, or the terminal Emacs runs in, under System Settings > Privacy & Security > Microphone. When recording fails, j-review shows the program's error and this hint.
-
-### Transcription
-
-`j-review-narrate-engine` picks the engine and defaults to `shell`, which runs `j-review-narrate-shell-command`. That command is a list with `%f` for the clip's audio file and `%o` for an output prefix in a temporary directory. After a zero exit status, the engine reads `%o.json`, then `%o.txt`, then the command's standard output. It keeps the timed segments of whisper.cpp JSON and OpenAI Whisper JSON, and treats any other output as plain text. A non-zero exit status marks the clip failed with the last lines of the command's error output.
-
-For whisper.cpp, install it with `brew install whisper-cpp` or build it from source, download a model, and set:
-
-```elisp
-(setq j-review-narrate-shell-command
-      (list "whisper-cli" "-m" (expand-file-name "~/models/ggml-base.en.bin")
-            "-f" "%f" "-oj" "-of" "%o" "-np"))
-```
-
-`-oj` writes JSON with timed segments to `%o.json`, and `-np` keeps progress output out of error messages. Clips are transcribed one at a time, because a local model uses all the CPU it gets.
-
-A failed clip stays in the transcript with its reason. `M-x j-review-narrate-retry` transcribes the current review's failed clips again from their saved audio. `M-x j-review-narrate-transcribe-session` transcribes every clip of a saved session again with an engine you choose and opens a transcript built from that engine's results. It changes neither the audio, the log, nor other engines' results, so it also compares engines and recovers clips still pending when Emacs exited.
-
-Other libraries add engines with `j-review-narrate-register-engine`, giving an ID, a name, and a function of an audio file and a callback. The function returns at once and calls the callback once with `(:text STRING)`, `(:segments ((START END TEXT) ...))` with times in seconds from the clip start, or `(:error STRING)`.
-
-### Clip storage
-
-Clips live in the comment session's directory next to `events.eld`, as `clip-001.wav`, `clip-002.wav`, and so on. Each engine's result is saved beside its clip as `clip-001.shell.eld`, so the results of several engines sit side by side. At 16 kHz mono a minute of audio takes about 2 MB. j-review never deletes clips. Remove them with their session as described under [Where comment sessions live](#where-comment-sessions-live).
 
 ## Development checks
 

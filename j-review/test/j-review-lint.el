@@ -10,8 +10,7 @@
   (error "Set PACKAGE_LINT_DIR to the directory containing package-lint.el"))
 
 (let ((sources '("j-review.el" "j-review-model.el" "j-review-session.el" "j-review-notes.el"
-                 "j-review-evil.el" "j-review-comments.el"
-                 "j-review-narrate.el"))
+                 "j-review-evil.el" "j-review-comments.el"))
       (checkdoc-ok t))
   (let ((checkdoc-create-error-function
          (lambda (text start _end &optional _unfixable)

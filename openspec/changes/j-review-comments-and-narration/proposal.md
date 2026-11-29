@@ -1,5 +1,7 @@
 # Proposal
 
+Typed comments and transcripts are supported. The recording and transcription sections below describe the original implementation, which was later removed.
+
 ## Why
 
 j-review carries context from an agent to the reviewer through Git notes, but nothing carries the reviewer's thoughts back. A reviewer should be able to leave comments anchored to the code, by typing or by speaking while moving through the changes. Collected together with where the reviewer was, those comments give an agent the reviewer's reaction to the changeset.
